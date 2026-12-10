@@ -185,7 +185,8 @@ export function readAllDailyLogsForExportSync(db: Database): DailyLogRecord[] {
       bedtime, waketime, energy_score, mood_score, stress_score,
       recovery_score, soreness, resting_hr_bpm, hrv_ms,
       bp_systolic, bp_diastolic, blood_glucose,
-      field_sources_json, hc_last_synced_at
+      field_sources_json, hc_last_synced_at,
+      calories_kcal, protein_g, carbs_g, fat_g
     FROM daily_logs
     ORDER BY log_date ASC
   `);
@@ -236,6 +237,13 @@ export function readAllDailyLogsForExportSync(db: Database): DailyLogRecord[] {
         row[22] !== null && row[22] !== undefined ? Number(row[22]) : null,
       bloodGlucose:
         row[23] !== null && row[23] !== undefined ? Number(row[23]) : null,
+      caloriesKcal:
+        row[26] !== null && row[26] !== undefined ? Number(row[26]) : null,
+      proteinG:
+        row[27] !== null && row[27] !== undefined ? Number(row[27]) : null,
+      carbsG:
+        row[28] !== null && row[28] !== undefined ? Number(row[28]) : null,
+      fatG: row[29] !== null && row[29] !== undefined ? Number(row[29]) : null,
       fieldSources: parsedSources.sources,
       autoCache: parsedSources.autoCache,
       hcExerciseSessions: parsedSources.hcExerciseSessions,

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs from 'sql.js';
-import { SCHEMA_V1_SQL } from '../db/schema';
+import { SCHEMA_LATEST_SQL } from '../db/schema';
 import { seedDatabaseIfEmpty } from '../db/seed';
 import {
   readDailyLogSync,
@@ -35,7 +35,7 @@ async function createInMemorySeededDb() {
   const SQL = await initSqlJs({ wasmBinary });
   const db = new SQL.Database();
   db.run('PRAGMA foreign_keys = ON;');
-  db.run(SCHEMA_V1_SQL);
+  db.run(SCHEMA_LATEST_SQL);
   seedDatabaseIfEmpty(db);
   return db;
 }
@@ -117,6 +117,24 @@ async function runTests() {
       // Unplausibler Ausreißer (> 250 ms) muss verworfen werden
       { timeIso: '2026-05-16T06:20:00+02:00', heartRateVariabilityMillis: 999 },
     ],
+    nutritionRecords: [
+      {
+        startTimeIso: '2026-05-16T08:00:00+02:00',
+        endTimeIso: '2026-05-16T08:25:00+02:00',
+        energyKcal: 780,
+        proteinG: 58,
+        carbsG: 84,
+        fatG: 22,
+      },
+      {
+        startTimeIso: '2026-05-16T13:15:00+02:00',
+        endTimeIso: '2026-05-16T13:45:00+02:00',
+        energyKcal: 1120,
+        proteinG: 72,
+        carbsG: 136,
+        fatG: 28,
+      },
+    ],
   };
 
   const agg = aggregateHealthConnectRecords(
@@ -136,9 +154,18 @@ async function runTests() {
   assert.equal(dayAgg.exerciseSessions.length, 3, 'Alle 3 einzelnen Sessions müssen sichtbar bleiben');
   assert.equal(dayAgg.restingHrBpm, 56);
   assert.equal(dayAgg.hrvMs, 51.4);
+  assert.equal(dayAgg.caloriesKcal, 1900, 'Gegessene Kalorien müssen Tagessumme sein (780 + 1120)');
+  assert.equal(dayAgg.proteinG, 130, 'Gegessenes Eiweiß muss Tagessumme sein (58 + 72)');
+  assert.equal(dayAgg.carbsG, 220, 'Gegessene Carbs müssen Tagessumme sein (84 + 136)');
+  assert.equal(dayAgg.fatG, 50, 'Gegessenes Fett muss Tagessumme sein (22 + 28)');
 
-  // 3. Schutz manueller Werte vor Health-Connect-Sync prüfen
-  saveManualDailyPatchSync(db, '2026-05-16', { steps: 16000 }, '07:00');
+  // 3. Schutz manueller Werte (Schritte & gegessene Kalorien) vor Health-Connect-Sync prüfen
+  saveManualDailyPatchSync(
+    db,
+    '2026-05-16',
+    { steps: 16000, caloriesKcal: 2050 },
+    '07:00'
+  );
 
   const syncRes = syncHealthConnectPayloadSync(
     db,
@@ -146,23 +173,38 @@ async function runTests() {
     'Health Connect Testlauf'
   );
   assert.equal(syncRes.daysTouched, 1);
-  assert.equal(syncRes.protectedManualFields, 1, 'Manuelle Schritte müssen geschützt bleiben');
+  assert.equal(syncRes.protectedManualFields, 2, 'Manuelle Schritte & Kalorien müssen geschützt bleiben');
   assert.equal(syncRes.exerciseSessionsStored, 3);
+  assert.equal(syncRes.nutritionDaysCount, 1);
 
   const savedLog = readDailyLogSync(db, '2026-05-16');
   assert.equal(savedLog.steps, 16000, 'Manuelle Schritte dürfen NICHT überschrieben werden');
   assert.equal(savedLog.fieldSources.steps, 'manual');
   assert.equal(savedLog.autoCache.steps?.value, 14500, 'HC-Wert liegt im Auto-Cache für Reset bereit');
+  assert.equal(savedLog.caloriesKcal, 2050, 'Manuelle gegessene Kalorien dürfen NICHT überschrieben werden');
+  assert.equal(savedLog.fieldSources.calories_kcal, 'manual');
+  assert.equal(savedLog.autoCache.calories_kcal?.value, 1900, 'HC-Kalorien liegen im Auto-Cache bereit');
+  assert.equal(savedLog.proteinG, 130);
+  assert.equal(savedLog.carbsG, 220);
+  assert.equal(savedLog.fatG, 50);
+  assert.equal(savedLog.fieldSources.protein_g, 'health_connect');
   assert.equal(savedLog.cardioMinutes, 40);
   assert.equal(savedLog.fieldSources.cardio_minutes, 'health_connect');
   assert.equal(savedLog.hcExerciseSessions.length, 3);
   assert.equal(savedLog.sleepDurationMinutes, 450);
   assert.equal(savedLog.hcLastSyncedAt, '2026-05-16T08:15:00+02:00');
 
-  // 4. „Zurück auf automatisch“ stellt HC-Schritte (14500) wieder her
+  // 4. „Zurück auf automatisch“ stellt HC-Schritte (14500) & HC-Kalorien (1900) wieder her
   const resetLog = resetFieldToAutomaticSync(db, '2026-05-16', 'steps');
   assert.equal(resetLog.steps, 14500);
   assert.equal(resetLog.fieldSources.steps, 'health_connect');
+  const resetKcalLog = resetFieldToAutomaticSync(
+    db,
+    '2026-05-16',
+    'calories_kcal'
+  );
+  assert.equal(resetKcalLog.caloriesKcal, 1900);
+  assert.equal(resetKcalLog.fieldSources.calories_kcal, 'health_connect');
 
   // 5. Cardio-Filter in Einstellungen ändern -> bestehende HC-Tage sofort neu berechnen
   // Nur BIKING_STATIONARY anhaken -> ELLIPTICAL (15 min) fällt weg, Cardio sinkt von 40 auf 25 min

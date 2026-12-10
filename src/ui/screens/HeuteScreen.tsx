@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  CalendarDays,
+  Activity,
   ChevronLeft,
   ChevronRight,
-  Dumbbell,
-  ListChecks,
-  RefreshCw,
-  TrendingUp,
+  Flame,
+  Footprints,
+  Moon,
 } from 'lucide-react';
 import { DailyTrackerView } from './daily/DailyTrackerView';
 import { WeeklyOverviewView } from './daily/WeeklyOverviewView';
@@ -48,6 +47,7 @@ import {
 } from '../format/deFormat';
 
 interface HeuteScreenProps {
+  refreshTick?: number;
   selectedRotationDayLabel: string | null;
   onSelectRotationDayLabel: (label: string) => void;
   onStartWorkout: () => void;
@@ -91,17 +91,33 @@ function formatSyncBadge(
   };
 }
 
+function computeMacroShares(
+  proteinG: number | null,
+  carbsG: number | null,
+  fatG: number | null
+): { proteinPct: number; carbsPct: number; fatPct: number } | null {
+  const p = proteinG !== null && proteinG > 0 ? proteinG * 4 : 0;
+  const c = carbsG !== null && carbsG > 0 ? carbsG * 4 : 0;
+  const f = fatG !== null && fatG > 0 ? fatG * 9 : 0;
+  const total = p + c + f;
+  if (total <= 0) return null;
+  const proteinPct = Math.round((p / total) * 100);
+  const carbsPct = Math.round((c / total) * 100);
+  const fatPct = Math.max(0, 100 - proteinPct - carbsPct);
+  return { proteinPct, carbsPct, fatPct };
+}
+
 /**
- * Clean-Dark-Startscreen (inspiriert vom C24-Home-Layout):
- * - Subtil geriffelter dunkler Hero mit Körpergewicht, Programmwoche & Datumswähler
- * - 4 runde Schnellaktions-Kacheln (Training, Woche/Tag, Verlauf, Sync)
- * - Darunter die vollständige Tagesansicht (alle 5 Abschnitte) oder Woche Fr–Do
+ * Clean-Dark-Startscreen ohne doppelte Navigationsbuttons:
+ * - Kompakte Tagesbilanz im Hero: Körpergewicht, gegessene Kalorien & Makro-Verteilung
+ *   (strikt gegessen, kein Bedarf!), Schritte, Schlaf & HRV
+ * - Kompakter Umschalter Tag | Woche (Fr–Do)
  */
 export function HeuteScreen({
+  refreshTick = 0,
   selectedRotationDayLabel,
   onSelectRotationDayLabel,
   onStartWorkout,
-  onOpenVerlauf,
   onOpenImportSync,
   onDataChanged,
 }: HeuteScreenProps) {
@@ -159,7 +175,7 @@ export function HeuteScreen({
 
   useEffect(() => {
     void loadForDate(selectedDateIso);
-  }, [loadForDate, selectedDateIso]);
+  }, [loadForDate, selectedDateIso, refreshTick]);
 
   const handleSavePatch = useCallback(
     async (patch: DailyManualPatch) => {
@@ -222,13 +238,33 @@ export function HeuteScreen({
   const heroWeight = log.bodyweightKg ?? fallbackWeight;
   const isHeroWeightToday = log.bodyweightKg !== null;
 
+  // Strikte Anzeige ausschließlich gegessener Kalorien & Makros (Tageswerte oder Ø Woche)
+  const shownKcal =
+    mode === 'week' ? weekReport?.summary.avgCaloriesKcal ?? null : log.caloriesKcal;
+  const shownProtein =
+    mode === 'week' ? weekReport?.summary.avgProteinG ?? null : log.proteinG;
+  const shownCarbs =
+    mode === 'week' ? weekReport?.summary.avgCarbsG ?? null : log.carbsG;
+  const shownFat =
+    mode === 'week' ? weekReport?.summary.avgFatG ?? null : log.fatG;
+  const macroShares = computeMacroShares(shownProtein, shownCarbs, shownFat);
+
+  const shownSteps =
+    mode === 'week' ? weekReport?.summary.avgSteps ?? null : log.steps;
+  const shownSleep =
+    mode === 'week'
+      ? weekReport?.summary.avgSleepDurationMinutes ?? null
+      : log.sleepDurationMinutes;
+  const shownHrv =
+    mode === 'week' ? weekReport?.summary.avgHrvMs ?? null : log.hrvMs;
+
   return (
     <div className="flex min-h-full flex-col bg-oled pb-6">
-      {/* ===== RUHIGER FLUTED-DARK HERO (C24-INSPIRIERT) ===== */}
+      {/* ===== TAGESBILANZ HERO (OHNE DOPPELTE NAVIGATION) ===== */}
       <section className="hero-fluted-backdrop px-[var(--spacing-screen-x)] pt-3.5 pb-5">
-        {/* Obere Leiste: Profil-Initialen · Woche · Sync-Chip */}
+        {/* Obere Leiste: Programm/Datum + Sync-Status */}
         <header className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex min-w-0 items-center gap-2.5">
             <span
               aria-hidden="true"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/[0.12] text-xs font-semibold tracking-wide text-white"
@@ -259,148 +295,225 @@ export function HeuteScreen({
           </div>
         </header>
 
-        {/* Zentrierte Hauptmetrik */}
-        <div className="mt-5 flex flex-col items-center text-center">
-          <span className="text-xs font-medium text-ink-secondary">
-            {mode === 'day'
-              ? isHeroWeightToday
-                ? `Gewicht${log.weighInTime ? ` · ${log.weighInTime} Uhr` : ''}`
-                : 'Letztes Gewicht'
-              : 'Woche Fr–Do · Durchschnitt'}
-          </span>
-
-          <h1 className="mt-1 font-display text-[36px] font-semibold leading-none tracking-tight text-white tabular-nums">
-            {mode === 'week'
-              ? weekReport?.summary.avgBodyweightKg !== null &&
-                weekReport?.summary.avgBodyweightKg !== undefined
-                ? `${formatWeightDe(weekReport.summary.avgBodyweightKg)} kg`
-                : '– kg'
-              : heroWeight !== null
-                ? `${formatWeightDe(heroWeight)} kg`
-                : '– kg'}
-          </h1>
-
-          {/* Kompakte 3er-Kennzahlenzeile (unboxed, clean) */}
-          <div className="mt-2.5 flex items-center justify-center gap-3 text-xs text-ink-secondary tabular-nums">
-            <span>
-              Schritte{' '}
-              <strong className="font-semibold text-white">
-                {log.steps !== null ? log.steps.toLocaleString('de-DE') : '–'}
-              </strong>
-            </span>
-            <span className="text-white/20">·</span>
-            <span>
-              Schlaf{' '}
-              <strong className="font-semibold text-white">
-                {log.sleepDurationMinutes !== null
-                  ? formatDurationMinutesHhMm(log.sleepDurationMinutes)
-                  : '–'}
-              </strong>
-            </span>
-            <span className="text-white/20">·</span>
-            <span>
-              HRV{' '}
-              <strong className="font-semibold text-white">
-                {log.hrvMs !== null ? `${Math.round(log.hrvMs)} ms` : '–'}
-              </strong>
-            </span>
+        {/* Kompakte Zeile: Tag/Woche-Umschalter + Datumswechsel */}
+        <div className="mt-4 flex items-center justify-between gap-2">
+          <div
+            role="tablist"
+            aria-label="Ansicht wählen"
+            className="inline-flex rounded-[12px] bg-white/[0.08] p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'day'}
+              onClick={() => setMode('day')}
+              className={`min-h-[34px] rounded-[9px] px-3.5 text-xs font-semibold transition-colors ${
+                mode === 'day'
+                  ? 'bg-accent text-white'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              Tag
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'week'}
+              onClick={() => setMode('week')}
+              className={`min-h-[34px] rounded-[9px] px-3.5 text-xs font-semibold transition-colors ${
+                mode === 'week'
+                  ? 'bg-accent text-white'
+                  : 'text-white/70 hover:text-white'
+              }`}
+            >
+              Woche
+            </button>
           </div>
 
-          {/* Kompakter Datums-Pill direkt unter der Metrik */}
-          {mode === 'day' && (
-            <div className="mt-4 inline-flex items-center gap-1 rounded-full bg-white/[0.09] p-1 backdrop-blur-xs">
+          {mode === 'day' ? (
+            <div className="inline-flex items-center gap-0.5 rounded-[12px] bg-white/[0.08] p-1">
               <button
                 type="button"
                 onClick={() => setSelectedDateIso((d) => shiftIsoDate(d, -1))}
                 aria-label="Vorheriger Tag"
-                className="flex h-8 w-8 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/[0.12] hover:text-white"
+                className="flex h-[34px] w-[34px] items-center justify-center rounded-[9px] text-white/80 transition-colors hover:bg-white/[0.12] hover:text-white"
               >
                 <ChevronLeft size={16} />
               </button>
-
               <button
                 type="button"
                 onClick={() => setSelectedDateIso(todayIso)}
-                className="px-3 text-xs font-medium text-white tabular-nums"
+                className="px-2.5 text-xs font-semibold text-white tabular-nums"
               >
                 {isToday ? 'Heute' : formatIsoDateDe(selectedDateIso)}
               </button>
-
               <button
                 type="button"
                 onClick={() => setSelectedDateIso((d) => shiftIsoDate(d, 1))}
                 aria-label="Nächster Tag"
-                className="flex h-8 w-8 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/[0.12] hover:text-white"
+                className="flex h-[34px] w-[34px] items-center justify-center rounded-[9px] text-white/80 transition-colors hover:bg-white/[0.12] hover:text-white"
               >
                 <ChevronRight size={16} />
               </button>
             </div>
+          ) : (
+            <span className="text-xs font-medium text-ink-secondary tabular-nums">
+              {formatIsoDateDe(currentWindow.startDateIso)} –{' '}
+              {formatIsoDateDe(currentWindow.endDateIso)}
+            </span>
           )}
         </div>
 
-        {/* 4 abgerundete Schnellaktions-Kacheln (exakt wie C24 Senden/Umbuchen/Erhalten/Mehr) */}
-        <div className="mt-5 grid grid-cols-4 gap-2.5">
-          <button
-            type="button"
-            onClick={onStartWorkout}
-            className="group flex flex-col items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <span className="flex h-13 w-13 items-center justify-center rounded-[18px] bg-accent text-white shadow-[var(--shadow-accent-cta)] transition-transform duration-150 group-active:scale-95">
-              <Dumbbell size={20} strokeWidth={2} />
-            </span>
-            <span className="text-[11.5px] font-medium text-white/90">
-              Training
-            </span>
-          </button>
+        {/* Tagesbilanz: Gewicht + Gegessene Kalorien & Makros */}
+        <div className="mt-4 rounded-[20px] bg-white/[0.06] p-3.5 ring-1 ring-white/[0.08]">
+          {/* Zeile 1: Körpergewicht & Gegessene Kalorien */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <span className="block text-[11px] font-medium text-ink-secondary">
+                {mode === 'day'
+                  ? isHeroWeightToday
+                    ? `Gewicht${log.weighInTime ? ` · ${log.weighInTime}` : ''}`
+                    : 'Letztes Gewicht'
+                  : 'Ø Gewicht (Woche)'}
+              </span>
+              <p className="mt-1 font-display text-[28px] font-semibold leading-none tracking-tight text-white tabular-nums">
+                {mode === 'week'
+                  ? weekReport?.summary.avgBodyweightKg !== null &&
+                    weekReport?.summary.avgBodyweightKg !== undefined
+                    ? `${formatWeightDe(weekReport.summary.avgBodyweightKg)}`
+                    : '–'
+                  : heroWeight !== null
+                    ? `${formatWeightDe(heroWeight)}`
+                    : '–'}
+                <span className="ml-1 text-sm font-medium text-ink-secondary">
+                  kg
+                </span>
+              </p>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => setMode((m) => (m === 'day' ? 'week' : 'day'))}
-            className="group flex flex-col items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <span
-              className={`flex h-13 w-13 items-center justify-center rounded-[18px] transition-all duration-150 group-active:scale-95 ${
-                mode === 'week'
-                  ? 'bg-white text-black'
-                  : 'bg-white/[0.11] text-white hover:bg-white/[0.16]'
-              }`}
+            <div className="border-l border-white/10 pl-3">
+              <span className="flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
+                <Flame size={12} className="text-[#F59E0B]" aria-hidden="true" />
+                <span>
+                  {mode === 'week' ? 'Ø Gegessen' : 'Gegessen'}
+                </span>
+              </span>
+              <p className="mt-1 font-display text-[28px] font-semibold leading-none tracking-tight text-white tabular-nums">
+                {shownKcal !== null ? shownKcal.toLocaleString('de-DE') : '–'}
+                <span className="ml-1 text-sm font-medium text-ink-secondary">
+                  kcal
+                </span>
+              </p>
+            </div>
+          </div>
+
+          {/* Zeile 2: Gegessener Makro-Split (Eiweiß / Carbs / Fett) */}
+          <div className="mt-3.5 border-t border-white/10 pt-3">
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[#2F80ED]" />
+                  <span className="text-[11px] text-ink-secondary">Eiweiß</span>
+                </div>
+                <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
+                  {shownProtein !== null ? `${Math.round(shownProtein)} g` : '– g'}
+                  {macroShares && (
+                    <span className="ml-1 text-[10px] font-medium text-ink-muted">
+                      {macroShares.proteinPct}%
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[#34D399]" />
+                  <span className="text-[11px] text-ink-secondary">Carbs</span>
+                </div>
+                <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
+                  {shownCarbs !== null ? `${Math.round(shownCarbs)} g` : '– g'}
+                  {macroShares && (
+                    <span className="ml-1 text-[10px] font-medium text-ink-muted">
+                      {macroShares.carbsPct}%
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
+                  <span className="text-[11px] text-ink-secondary">Fett</span>
+                </div>
+                <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
+                  {shownFat !== null ? `${Math.round(shownFat)} g` : '– g'}
+                  {macroShares && (
+                    <span className="ml-1 text-[10px] font-medium text-ink-muted">
+                      {macroShares.fatPct}%
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {/* Proportionaler Balken aus den tatsächlich gegessenen Makros */}
+            <div
+              aria-label="Makronährstoff-Verteilung der gegessenen Kalorien"
+              className="mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-white/10"
             >
-              {mode === 'day' ? (
-                <CalendarDays size={20} strokeWidth={1.85} />
+              {macroShares ? (
+                <>
+                  <div
+                    style={{ width: `${macroShares.proteinPct}%` }}
+                    className="h-full bg-[#2F80ED] transition-all duration-300"
+                  />
+                  <div
+                    style={{ width: `${macroShares.carbsPct}%` }}
+                    className="h-full bg-[#34D399] transition-all duration-300"
+                  />
+                  <div
+                    style={{ width: `${macroShares.fatPct}%` }}
+                    className="h-full bg-[#F59E0B] transition-all duration-300"
+                  />
+                </>
               ) : (
-                <ListChecks size={20} strokeWidth={1.85} />
+                <div className="h-full w-full bg-white/5" />
               )}
-            </span>
-            <span className="text-[11.5px] font-medium text-white/90">
-              {mode === 'day' ? 'Woche' : 'Tageslog'}
-            </span>
-          </button>
+            </div>
+          </div>
+        </div>
 
-          <button
-            type="button"
-            onClick={onOpenVerlauf}
-            className="group flex flex-col items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <span className="flex h-13 w-13 items-center justify-center rounded-[18px] bg-white/[0.11] text-white transition-all duration-150 hover:bg-white/[0.16] group-active:scale-95">
-              <TrendingUp size={20} strokeWidth={1.85} />
-            </span>
-            <span className="text-[11.5px] font-medium text-white/90">
-              Verlauf
-            </span>
-          </button>
+        {/* Kompakte 3er-Kachelreihe: Schritte · Schlaf · HRV */}
+        <div className="mt-2.5 grid grid-cols-3 gap-2">
+          <div className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 ring-1 ring-white/[0.06]">
+            <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
+              <Footprints size={13} className="text-[#60A5FA]" aria-hidden="true" />
+              <span>{mode === 'week' ? 'Ø Schritte' : 'Schritte'}</span>
+            </div>
+            <p className="mt-1 font-mono text-base font-bold text-white tabular-nums">
+              {shownSteps !== null ? shownSteps.toLocaleString('de-DE') : '–'}
+            </p>
+          </div>
 
-          <button
-            type="button"
-            onClick={onOpenImportSync}
-            className="group flex flex-col items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <span className="flex h-13 w-13 items-center justify-center rounded-[18px] bg-white/[0.11] text-white transition-all duration-150 hover:bg-white/[0.16] group-active:scale-95">
-              <RefreshCw size={19} strokeWidth={1.85} />
-            </span>
-            <span className="text-[11.5px] font-medium text-white/90">
-              Sync
-            </span>
-          </button>
+          <div className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 ring-1 ring-white/[0.06]">
+            <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
+              <Moon size={13} className="text-[#A78BFA]" aria-hidden="true" />
+              <span>{mode === 'week' ? 'Ø Schlaf' : 'Schlaf'}</span>
+            </div>
+            <p className="mt-1 font-mono text-base font-bold text-white tabular-nums">
+              {shownSleep !== null ? formatDurationMinutesHhMm(shownSleep) : '–'}
+            </p>
+          </div>
+
+          <div className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 ring-1 ring-white/[0.06]">
+            <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
+              <Activity size={13} className="text-[#34D399]" aria-hidden="true" />
+              <span>{mode === 'week' ? 'Ø HRV' : 'HRV'}</span>
+            </div>
+            <p className="mt-1 font-mono text-base font-bold text-white tabular-nums">
+              {shownHrv !== null ? `${Math.round(shownHrv)} ms` : '–'}
+            </p>
+          </div>
         </div>
       </section>
 

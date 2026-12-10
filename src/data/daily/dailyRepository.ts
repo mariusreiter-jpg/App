@@ -37,6 +37,10 @@ export interface DailyTrackerMeta {
 export type DailyManualPatch = Partial<{
   bodyweightKg: number | null;
   weighInTime: string | null;
+  caloriesKcal: number | null;
+  proteinG: number | null;
+  carbsG: number | null;
+  fatG: number | null;
   hungerScore: number | null;
   cravingsText: string | null;
   offPlanMealsText: string | null;
@@ -66,6 +70,10 @@ export type AutomaticDailyFieldsPatch = Partial<
 const PATCH_KEY_TO_COLUMN: Record<keyof DailyManualPatch, DailyTrackedFieldKey> = {
   bodyweightKg: 'bodyweight_kg',
   weighInTime: 'weigh_in_time',
+  caloriesKcal: 'calories_kcal',
+  proteinG: 'protein_g',
+  carbsG: 'carbs_g',
+  fatG: 'fat_g',
   hungerScore: 'hunger_score',
   cravingsText: 'cravings_text',
   offPlanMealsText: 'off_plan_meals_text',
@@ -160,6 +168,14 @@ function mapDailyLogRow(
     bodyweightKg:
       row[2] !== null && row[2] !== undefined ? Number(row[2]) : null,
     weighInTime: row[3] ? String(row[3]) : null,
+    caloriesKcal:
+      row[26] !== null && row[26] !== undefined ? Number(row[26]) : null,
+    proteinG:
+      row[27] !== null && row[27] !== undefined ? Number(row[27]) : null,
+    carbsG:
+      row[28] !== null && row[28] !== undefined ? Number(row[28]) : null,
+    fatG:
+      row[29] !== null && row[29] !== undefined ? Number(row[29]) : null,
     hungerScore:
       row[4] !== null && row[4] !== undefined ? Number(row[4]) : null,
     cravingsText: row[5] ? String(row[5]) : null,
@@ -210,7 +226,8 @@ const DAILY_LOG_SELECT_COLUMNS = `
   bedtime, waketime, energy_score, mood_score, stress_score,
   recovery_score, soreness, resting_hr_bpm, hrv_ms,
   bp_systolic, bp_diastolic, blood_glucose,
-  field_sources_json, hc_last_synced_at
+  field_sources_json, hc_last_synced_at,
+  calories_kcal, protein_g, carbs_g, fat_g
 `;
 
 export function readDailyLogSync(db: Database, logDate: string): DailyLogRecord {

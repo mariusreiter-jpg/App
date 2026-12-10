@@ -3,12 +3,12 @@
  * Gespiegelt mit den Android-Room-Entities unter android/.../data/db/.
  *
  * Migrationsstrategie:
- * - Versioniert über PRAGMA user_version (CURRENT_SCHEMA_VERSION = 1)
+ * - Versioniert über PRAGMA user_version (CURRENT_SCHEMA_VERSION = 2)
  * - Strikt KEINE Destructive Migration (keine DROP TABLE / Datenlöschung bei Versionswechsel)
  * - Fremdschlüssel dauerhaft aktiv (PRAGMA foreign_keys = ON)
  */
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export type TableDomainGroup =
   | 'system'
@@ -338,6 +338,19 @@ CREATE INDEX IF NOT EXISTS idx_workouts_date ON workouts(workout_date);
 CREATE INDEX IF NOT EXISTS idx_hrv_date ON hrv_samples(log_date);
 `;
 
+/**
+ * Migration 1 -> 2 (nicht-destruktiv): Gegessene Tageskalorien & Makronährstoffe
+ * (manuell oder über Health Connect NutritionRecord aus YAZIO, FDDB, Cronometer u. a.).
+ */
+export const SCHEMA_V2_MIGRATION_SQL = `
+ALTER TABLE daily_logs ADD COLUMN calories_kcal INTEGER DEFAULT NULL;
+ALTER TABLE daily_logs ADD COLUMN protein_g REAL DEFAULT NULL;
+ALTER TABLE daily_logs ADD COLUMN carbs_g REAL DEFAULT NULL;
+ALTER TABLE daily_logs ADD COLUMN fat_g REAL DEFAULT NULL;
+`;
+
+export const SCHEMA_LATEST_SQL = `${SCHEMA_V1_SQL}\n${SCHEMA_V2_MIGRATION_SQL}`;
+
 export interface SqliteMigration {
   fromVersion: number;
   toVersion: number;
@@ -356,5 +369,12 @@ export const DATABASE_MIGRATIONS: ReadonlyArray<SqliteMigration> = [
     description:
       'Initiales Schema (15 Tabellen, 3 Indizes, CHECK-Regeln, Fremdschlüssel)',
     sql: SCHEMA_V1_SQL,
+  },
+  {
+    fromVersion: 1,
+    toVersion: 2,
+    description:
+      'Ernährung in daily_logs (gegessene Kalorien, Eiweiß, Kohlenhydrate & Fett)',
+    sql: SCHEMA_V2_MIGRATION_SQL,
   },
 ];

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_ROUTES, type AppRouteId } from './ui/navigation/routes';
 import { BottomNavBar } from './ui/components/BottomNavBar';
 import { MoreNavigationSheet } from './ui/components/MoreNavigationSheet';
@@ -30,6 +30,8 @@ export default function App() {
   const [activeRoute, setActiveRoute] = useState<AppRouteId>('heute');
   const [moreOpen, setMoreOpen] = useState(false);
   const [appSessionKey, setAppSessionKey] = useState(0);
+  const [dataRefreshTick, setDataRefreshTick] = useState(0);
+  const lastAutoSyncMsRef = useRef<number>(0);
 
   // Zuletzt gewählter Trainingstag für den Schnellstart aus Heute -> Training
   const [selectedRotationDayLabel, setSelectedRotationDayLabel] = useState<
@@ -67,14 +69,46 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    void loadDiagnosticsAndSettings();
-    void runStartupHealthConnectSyncIfReady().then((res) => {
+  const runForegroundHealthConnectSync = useCallback(
+    async (force = false) => {
+      const nowMs = Date.now();
+      if (!force && nowMs - lastAutoSyncMsRef.current < 4000) {
+        return;
+      }
+      lastAutoSyncMsRef.current = nowMs;
+      const res = await runStartupHealthConnectSyncIfReady();
       if (res) {
+        setDataRefreshTick((prev) => prev + 1);
         void loadDiagnosticsAndSettings();
       }
-    });
-  }, [loadDiagnosticsAndSettings]);
+    },
+    [loadDiagnosticsAndSettings]
+  );
+
+  useEffect(() => {
+    void loadDiagnosticsAndSettings();
+    void runForegroundHealthConnectSync(true);
+
+    const handleResumeOrPermChange = () => {
+      void runForegroundHealthConnectSync(false);
+    };
+
+    window.addEventListener('android-app-resumed', handleResumeOrPermChange);
+    window.addEventListener(
+      'android-hc-permissions-changed',
+      handleResumeOrPermChange
+    );
+    return () => {
+      window.removeEventListener(
+        'android-app-resumed',
+        handleResumeOrPermChange
+      );
+      window.removeEventListener(
+        'android-hc-permissions-changed',
+        handleResumeOrPermChange
+      );
+    };
+  }, [loadDiagnosticsAndSettings, runForegroundHealthConnectSync]);
 
   const handleChangeEffortType = useCallback(
     async (next: EffortType) => {
@@ -135,6 +169,7 @@ export default function App() {
           >
             {activeRoute === 'heute' ? (
               <HeuteScreen
+                refreshTick={dataRefreshTick}
                 selectedRotationDayLabel={selectedRotationDayLabel}
                 onSelectRotationDayLabel={setSelectedRotationDayLabel}
                 onStartWorkout={() => handleSelectRoute('training')}

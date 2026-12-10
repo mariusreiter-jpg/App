@@ -10,6 +10,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { AppCard } from '../../components/AppCard';
+import { MuscleGroupIllustration } from '../../components/MuscleAnatomyVisual';
 import { OptionalFieldDisplay } from '../../components/OptionalFieldInput';
 import { formatIsoDateDe } from '../../format/deFormat';
 import {
@@ -124,19 +125,27 @@ export function ExerciseDetailView({
       <div className="flex flex-1 flex-col gap-3">
         {/* Übungsmerkmale & Aktionen */}
         <AppCard>
-          <p className="text-xs font-medium text-ink">
-            {featureParts.join(' · ')}
-          </p>
-          {exercise.displayName && (
-            <p className="mt-1 text-[11px] text-ink-muted">
-              Automatischer Name: {exercise.autoDisplayName}
-            </p>
-          )}
-          {loadMeta && (
-            <p className="mt-1.5 text-[11px] text-ink-secondary">
-              Gewichtslogik: {loadMeta.weightLogicHint}
-            </p>
-          )}
+          <div className="flex items-start gap-3">
+            <MuscleGroupIllustration
+              muscleName={exercise.muscleGroupName}
+              size="md"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-ink">
+                {featureParts.join(' · ')}
+              </p>
+              {exercise.displayName && (
+                <p className="mt-1 text-[11px] text-ink-muted">
+                  Automatischer Name: {exercise.autoDisplayName}
+                </p>
+              )}
+              {loadMeta && (
+                <p className="mt-1.5 text-[11px] text-ink-secondary">
+                  Gewichtslogik: {loadMeta.weightLogicHint}
+                </p>
+              )}
+            </div>
+          </div>
 
           <div className="mt-3 grid grid-cols-2 gap-2 border-t border-[var(--color-divider)] pt-3">
             <button

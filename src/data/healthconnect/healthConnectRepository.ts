@@ -33,6 +33,9 @@ export interface HealthConnectSyncResult {
   batchId: number;
   syncedAtIso: string;
   daysTouched: number;
+  stepsDaysCount: number;
+  sleepDaysCount: number;
+  nutritionDaysCount: number;
   fieldsApplied: number;
   protectedManualFields: number;
   exerciseSessionsStored: number;
@@ -60,6 +63,8 @@ interface AndroidHealthConnectBridge {
   requestPermissions?: () => void;
   syncNowJson?: () => string;
   openMiFitness?: () => boolean;
+  openAppPackage?: (packageName: string) => boolean;
+  openHealthConnectSettings?: () => boolean;
 }
 
 function getAndroidBridge(): AndroidHealthConnectBridge | null {
@@ -198,6 +203,9 @@ export function syncHealthConnectPayloadSync(
   const aggregated = aggregateHealthConnectRecords(payload, enabledCardioTypes);
 
   let daysTouched = 0;
+  let stepsDaysCount = 0;
+  let sleepDaysCount = 0;
+  let nutritionDaysCount = 0;
   let fieldsApplied = 0;
   let protectedManualFields = 0;
   let exerciseSessionsStored = 0;
@@ -206,13 +214,29 @@ export function syncHealthConnectPayloadSync(
   try {
     for (const day of aggregated.days) {
       const patch: AutomaticDailyFieldsPatch = {};
-      if (day.steps !== null) patch.steps = day.steps;
+      if (day.steps !== null) {
+        patch.steps = day.steps;
+        stepsDaysCount += 1;
+      }
       if (day.cardioMinutes !== null) patch.cardio_minutes = day.cardioMinutes;
       if (day.sleepDurationMinutes !== null) {
         patch.sleep_duration_minutes = day.sleepDurationMinutes;
+        sleepDaysCount += 1;
       }
       if (day.bedtime !== null) patch.bedtime = day.bedtime;
       if (day.waketime !== null) patch.waketime = day.waketime;
+      if (
+        day.caloriesKcal !== null ||
+        day.proteinG !== null ||
+        day.carbsG !== null ||
+        day.fatG !== null
+      ) {
+        nutritionDaysCount += 1;
+      }
+      if (day.caloriesKcal !== null) patch.calories_kcal = day.caloriesKcal;
+      if (day.proteinG !== null) patch.protein_g = day.proteinG;
+      if (day.carbsG !== null) patch.carbs_g = day.carbsG;
+      if (day.fatG !== null) patch.fat_g = day.fatG;
       if (day.restingHrBpm !== null) patch.resting_hr_bpm = day.restingHrBpm;
       if (day.hrvMs !== null) patch.hrv_ms = day.hrvMs;
 
@@ -238,15 +262,26 @@ export function syncHealthConnectPayloadSync(
         ? aggregated.days[aggregated.days.length - 1].logDate
         : null;
 
-    const summaryNote = `${daysTouched} Tage synchronisiert · ${fieldsApplied} Felder aktualisiert · ${exerciseSessionsStored} Band-Trainings${
-      protectedManualFields > 0
-        ? ` · ${protectedManualFields} manuelle Felder geschützt`
-        : ''
-    }`;
+    const summaryParts = [
+      `${daysTouched} Tage synchronisiert`,
+      `Schritte: ${stepsDaysCount}`,
+      `Schlaf: ${sleepDaysCount}`,
+    ];
+    if (nutritionDaysCount > 0) {
+      summaryParts.push(`Ernährung: ${nutritionDaysCount}`);
+    }
+    summaryParts.push(`${exerciseSessionsStored} Trainings`);
+    if (protectedManualFields > 0) {
+      summaryParts.push(`${protectedManualFields} manuelle Felder geschützt`);
+    }
+    const summaryNote = summaryParts.join(' · ');
 
     const reportJson = JSON.stringify({
       summaryNote,
       daysTouched,
+      stepsDaysCount,
+      sleepDaysCount,
+      nutritionDaysCount,
       fieldsApplied,
       protectedManualFields,
       exerciseSessionsStored,
@@ -277,6 +312,9 @@ export function syncHealthConnectPayloadSync(
       batchId,
       syncedAtIso,
       daysTouched,
+      stepsDaysCount,
+      sleepDaysCount,
+      nutritionDaysCount,
       fieldsApplied,
       protectedManualFields,
       exerciseSessionsStored,
@@ -439,10 +477,25 @@ export async function runStartupHealthConnectSyncIfReady(): Promise<HealthConnec
   }
 }
 
-export function triggerOpenMiFitnessApp(): boolean {
+export function triggerOpenExternalApp(packageName: string): boolean {
   const bridge = getAndroidBridge();
-  if (bridge?.openMiFitness) {
+  if (bridge?.openAppPackage) {
+    return bridge.openAppPackage(packageName);
+  }
+  if (packageName === 'com.xiaomi.wearable' && bridge?.openMiFitness) {
     return bridge.openMiFitness();
+  }
+  return false;
+}
+
+export function triggerOpenMiFitnessApp(): boolean {
+  return triggerOpenExternalApp('com.xiaomi.wearable');
+}
+
+export function triggerOpenHealthConnectSettings(): boolean {
+  const bridge = getAndroidBridge();
+  if (bridge?.openHealthConnectSettings) {
+    return bridge.openHealthConnectSettings();
   }
   return false;
 }
@@ -521,6 +574,24 @@ export function buildBrowserPreviewHcTestPayload(
         startTimeIso: `${todayIso}T16:30:00+01:00`,
         endTimeIso: `${todayIso}T17:35:00+01:00`,
         sourceApp: 'Mi Fitness',
+      },
+    ],
+    nutritionRecords: [
+      {
+        startTimeIso: `${yesterdayIso}T08:00:00+01:00`,
+        endTimeIso: `${yesterdayIso}T20:00:00+01:00`,
+        energyKcal: 2480,
+        proteinG: 208,
+        carbsG: 265,
+        fatG: 62,
+      },
+      {
+        startTimeIso: `${todayIso}T08:15:00+01:00`,
+        endTimeIso: `${todayIso}T19:30:00+01:00`,
+        energyKcal: 2340,
+        proteinG: 196,
+        carbsG: 248,
+        fatG: 58,
       },
     ],
     restingHeartRates: [

@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
+  Utensils,
 } from 'lucide-react';
 import { AppCard } from '../../components/AppCard';
 import { SourceIcon } from '../../components/SourceIcon';
@@ -22,7 +23,8 @@ import {
   buildBrowserPreviewHcTestPayload,
   getHealthConnectStatusSnapshot,
   syncHealthConnectPayload,
-  triggerOpenMiFitnessApp,
+  triggerOpenExternalApp,
+  triggerOpenHealthConnectSettings,
   type HealthConnectStatusSnapshot,
   type HealthConnectSyncResult,
 } from '../../../data/healthconnect/healthConnectRepository';
@@ -38,6 +40,66 @@ type BrowserPreviewStateOverride =
   | 'permissions_missing'
   | 'ready';
 
+interface ExternalAppOption {
+  id: string;
+  label: string;
+  packageName: string;
+}
+
+const FITNESS_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
+  { id: 'mi_fitness', label: 'Mi Fitness', packageName: 'com.xiaomi.wearable' },
+  {
+    id: 'garmin',
+    label: 'Garmin Connect',
+    packageName: 'com.garmin.android.apps.connectmobile',
+  },
+  {
+    id: 'samsung',
+    label: 'Samsung Health',
+    packageName: 'com.sec.android.app.shealth',
+  },
+  {
+    id: 'google_fit',
+    label: 'Google Fit',
+    packageName: 'com.google.android.apps.fitness',
+  },
+  { id: 'polar', label: 'Polar Flow', packageName: 'fi.polar.polarflow' },
+  { id: 'fitbit', label: 'Fitbit', packageName: 'com.fitbit.FitbitMobile' },
+];
+
+const NUTRITION_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
+  { id: 'yazio', label: 'YAZIO', packageName: 'com.yazio.android' },
+  { id: 'fddb', label: 'FDDB Extender', packageName: 'de.fddb.extender' },
+  {
+    id: 'cronometer',
+    label: 'Cronometer',
+    packageName: 'com.cronometer.android.gold',
+  },
+  { id: 'macrofactor', label: 'MacroFactor', packageName: 'com.sbs.strength' },
+  {
+    id: 'mfp',
+    label: 'MyFitnessPal',
+    packageName: 'com.myfitnesspal.android',
+  },
+];
+
+const STORAGE_KEY_TRACKER = 'eisen_preferred_tracker_app';
+const STORAGE_KEY_NUTRITION = 'eisen_preferred_nutrition_app';
+
+function readStoredAppId(
+  key: string,
+  options: ReadonlyArray<ExternalAppOption>,
+  fallbackId: string
+): string {
+  try {
+    const val = localStorage.getItem(key);
+    if (val && options.some((o) => o.id === val)) return val;
+  } catch {
+    // ignore storage errors
+  }
+  return fallbackId;
+}
+
 function formatTimestampDe(iso: string | null): string {
   if (!iso) return 'Noch nie synchronisiert';
   const datePart = iso.slice(0, 10);
@@ -52,11 +114,9 @@ function formatTimestampDe(iso: string | null): string {
 }
 
 /**
- * Schritt 8 (SPEC 3.7): Health-Connect-Sync-Karte im Screen „Import & Sync“.
- * - Zeigt Status: Health Connect fehlt / Berechtigung fehlt / letzter Sync.
- * - Hinweis vor Sync: „Erst Mi Fitness öffnen und Band synchronisieren“ + optionaler App-Starter.
- * - Alle 5 Berechtigungen (3 Basis + 2 optional) + Datenschutz-Hinweis (Rationale).
- * - Vordergrund-Sync per Button (zusätzlich zum App-Start-Sync auf Android).
+ * Markenoffene Health-Connect-Sync-Karte:
+ * - Kompatibel mit Mi Fitness, Garmin Connect, Samsung Health, Google Fit, Polar, Fitbit u. a.
+ * - Zieht zusätzlich gegessene Kalorien & Makros (NutritionRecord) aus YAZIO, FDDB, Cronometer, MacroFactor u. a.
  */
 export function HealthConnectSection({
   onSynced,
@@ -67,12 +127,25 @@ export function HealthConnectSection({
   );
   const [previewOverride, setPreviewOverride] =
     useState<BrowserPreviewStateOverride>('real');
+  const [selectedTrackerId, setSelectedTrackerId] = useState<string>(() =>
+    readStoredAppId(STORAGE_KEY_TRACKER, FITNESS_TRACKER_APPS, 'mi_fitness')
+  );
+  const [selectedNutritionId, setSelectedNutritionId] = useState<string>(() =>
+    readStoredAppId(STORAGE_KEY_NUTRITION, NUTRITION_TRACKER_APPS, 'yazio')
+  );
   const [syncing, setSyncing] = useState(false);
   const [lastResult, setLastResult] = useState<HealthConnectSyncResult | null>(
     null
   );
   const [notice, setNotice] = useState<string | null>(null);
   const [showPrivacyRationale, setShowPrivacyRationale] = useState(false);
+
+  const selectedTracker =
+    FITNESS_TRACKER_APPS.find((a) => a.id === selectedTrackerId) ??
+    FITNESS_TRACKER_APPS[0];
+  const selectedNutrition =
+    NUTRITION_TRACKER_APPS.find((a) => a.id === selectedNutritionId) ??
+    NUTRITION_TRACKER_APPS[0];
 
   const loadSnapshot = useCallback(async () => {
     const snap = await getHealthConnectStatusSnapshot();
@@ -81,18 +154,20 @@ export function HealthConnectSection({
 
   useEffect(() => {
     void loadSnapshot();
-    const handleNativePermChange = () => {
+    const handleNativeRefresh = () => {
       void loadSnapshot();
     };
     window.addEventListener(
       'android-hc-permissions-changed',
-      handleNativePermChange
+      handleNativeRefresh
     );
+    window.addEventListener('android-app-resumed', handleNativeRefresh);
     return () => {
       window.removeEventListener(
         'android-hc-permissions-changed',
-        handleNativePermChange
+        handleNativeRefresh
       );
+      window.removeEventListener('android-app-resumed', handleNativeRefresh);
     };
   }, [loadSnapshot]);
 
@@ -104,11 +179,29 @@ export function HealthConnectSection({
     return snapshot.statusCode;
   })();
 
-  const handleOpenMiFitness = () => {
-    const opened = triggerOpenMiFitnessApp();
+  const handleSelectTracker = (id: string) => {
+    setSelectedTrackerId(id);
+    try {
+      localStorage.setItem(STORAGE_KEY_TRACKER, id);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSelectNutrition = (id: string) => {
+    setSelectedNutritionId(id);
+    try {
+      localStorage.setItem(STORAGE_KEY_NUTRITION, id);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleOpenExternal = (app: ExternalAppOption) => {
+    const opened = triggerOpenExternalApp(app.packageName);
     if (!opened) {
       setNotice(
-        'Auf dem Android-Handy öffnet dieser Button direkt Mi Fitness (com.xiaomi.wearable). Im Browser-Emulator ist die App nicht installiert.'
+        `${app.label} konnte nicht direkt gestartet werden (nicht installiert oder Browser-Vorschau).`
       );
     }
   };
@@ -136,9 +229,15 @@ export function HealthConnectSection({
           setLastResult(res);
           await loadSnapshot();
           onSynced();
-          setNotice(
-            `Health Connect Sync #${res.batchId}: ${res.daysTouched} Tage, ${res.fieldsApplied} Felder aktualisiert, ${res.exerciseSessionsStored} Band-Trainings.`
-          );
+          if (res.stepsDaysCount === 0) {
+            setNotice(
+              `Sync #${res.batchId} abgeschlossen (Schlaf: ${res.sleepDaysCount}, Ernährung: ${res.nutritionDaysCount}, Trainings: ${res.exerciseSessionsStored}), aber 0 Schritt-Tage in Health Connect gefunden. Prüfe in ${selectedTracker.label} sowie in Health Connect, dass „Schritte schreiben“ aktiv ist.`
+            );
+          } else {
+            setNotice(
+              `Health Connect Sync #${res.batchId}: Schritte ${res.stepsDaysCount} Tage · Schlaf ${res.sleepDaysCount} Nächte · Ernährung ${res.nutritionDaysCount} Tage · ${res.exerciseSessionsStored} Trainings (${res.fieldsApplied} Felder aktualisiert).`
+            );
+          }
           return;
         }
       }
@@ -154,7 +253,7 @@ export function HealthConnectSection({
         await loadSnapshot();
         onSynced();
         setNotice(
-          `Browser-Testlauf #${res.batchId} gespeichert: ${res.daysTouched} Tage, ${res.fieldsApplied} Felder aktualisiert, ${res.exerciseSessionsStored} Band-Trainings (manuelle Werte geschützt).`
+          `Browser-Testlauf #${res.batchId} gespeichert: ${res.daysTouched} Tage, Ernährung ${res.nutritionDaysCount} Tage, ${res.fieldsApplied} Felder aktualisiert (manuelle Werte geschützt).`
         );
         return;
       }
@@ -182,8 +281,8 @@ export function HealthConnectSection({
             ? 'Health Connect fehlt (Browser-Vorschau ohne Play-Dienste)'
             : 'Health Connect fehlt',
           detail: snapshot?.isBrowserPreview
-            ? 'Im Browser-Emulator stehen keine Google-Play-Dienste zur Verfügung. Auf deinem echten Android-Handy verbindet sich die App direkt über androidx.health.connect:connect-client.'
-            : 'Health Connect ist auf diesem Gerät nicht installiert oder nicht verfügbar. Bitte Health Connect aus dem Play Store installieren (ab Android 14 integriert).',
+            ? 'Im Browser stehen keine Android-Play-Dienste bereit. In der Android-APK liest die App direkt über Health Connect von jedem angebundenen Tracker und jeder Kalorien-App.'
+            : 'Health Connect ist auf diesem Gerät nicht verfügbar. Bitte Health Connect aus dem Play Store installieren (ab Android 14 integriert).',
           borderClass: 'border-score-2',
           textClass: 'text-score-2',
           icon: <AlertTriangle size={16} className="shrink-0 text-score-2" />,
@@ -192,7 +291,7 @@ export function HealthConnectSection({
         return {
           title: 'Health-Connect-Update erforderlich',
           detail:
-            'Bitte Health Connect aktualisieren, damit Schritte, Schlaf und Trainings gelesen werden können.',
+            'Bitte Health Connect aktualisieren, damit Schritte, Schlaf, Ernährung und Trainings gelesen werden können.',
           borderClass: 'border-score-2',
           textClass: 'text-score-2',
           icon: <AlertTriangle size={16} className="shrink-0 text-score-2" />,
@@ -201,7 +300,7 @@ export function HealthConnectSection({
         return {
           title: 'Berechtigung fehlt',
           detail:
-            'Bitte Leserechte für Schritte, Schlaf und Trainings in Health Connect freigeben (Ruhepuls & HRV optional).',
+            'Bitte Leserechte in Health Connect freigeben (Schritte, Schlaf, Trainings; optional Ernährung, Ruhepuls & HRV).',
           borderClass: 'border-source-xiaomi',
           textClass: 'text-source-xiaomi',
           icon: (
@@ -240,18 +339,18 @@ export function HealthConnectSection({
           />
           <div>
             <h2 className="font-display text-base font-bold text-ink">
-              Health Connect (Xiaomi Smart Band 11)
+              Health Connect · Tracker &amp; Ernährung
             </h2>
             <p className="text-[11px] text-ink-muted">
-              Vordergrund-Sync beim App-Start &amp; per Button · SPEC 3.7
+              Mi Fitness, Garmin, Samsung Health, Google Fit · YAZIO, FDDB, Cronometer
             </p>
           </div>
         </div>
         <SourceIcon source="health_connect" showLabel />
       </div>
 
-      {/* ===== PFLICHT-HINWEIS VOR DEM SYNC (SPEC 3.7) ===== */}
-      <div className="mt-3 rounded-[var(--radius-control)] border border-accent-secondary/50 bg-surface-elevated p-2.5">
+      {/* ===== TRACKER- & KALORIEN-APP AUSWAHL + SCHNELLSTART ===== */}
+      <div className="mt-3 space-y-2.5 rounded-[var(--radius-control)] border border-accent-secondary/40 bg-surface-elevated p-2.5">
         <div className="flex items-start gap-2">
           <Smartphone
             size={15}
@@ -260,27 +359,95 @@ export function HealthConnectSection({
           />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-bold text-ink">
-              Erst Mi Fitness öffnen und Band synchronisieren, dann hier
-              synchronisieren.
+              Zuerst Tracker- oder Kalorien-App öffnen, dann hier synchronisieren
             </p>
-            <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
-              Mi Fitness schreibt Schritte, Schlaf und Trainings erst zuverlässig
-              nach Health Connect, nachdem die Mi-Fitness-App geöffnet war.
+            <p className="mt-0.5 text-[11px] leading-relaxed text-ink-secondary">
+              Alle Apps, die in Android Health Connect schreiben, werden automatisch
+              erkannt — egal ob Xiaomi, Garmin, Samsung oder deine Kalorien-App.
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenMiFitness}
-          className="mt-2 flex min-h-[var(--spacing-touch)] w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-hairline bg-surface px-3 text-xs font-semibold text-accent-secondary transition-colors hover:border-accent-secondary hover:text-ink"
-        >
-          <ExternalLink size={14} aria-hidden="true" />
-          <span>Mi Fitness öffnen</span>
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label
+              htmlFor="hc-tracker-app"
+              className="mb-1 block text-[10px] font-semibold text-ink-muted"
+            >
+              Fitness-Tracker
+            </label>
+            <select
+              id="hc-tracker-app"
+              value={selectedTrackerId}
+              onChange={(e) => handleSelectTracker(e.target.value)}
+              className="min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-xs font-semibold text-ink focus:border-[var(--color-accent-border)] focus:outline-none"
+            >
+              {FITNESS_TRACKER_APPS.map((app) => (
+                <option key={app.id} value={app.id}>
+                  {app.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="hc-nutrition-app"
+              className="mb-1 block text-[10px] font-semibold text-ink-muted"
+            >
+              Kalorien-App (gegessen)
+            </label>
+            <select
+              id="hc-nutrition-app"
+              value={selectedNutritionId}
+              onChange={(e) => handleSelectNutrition(e.target.value)}
+              className="min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-xs font-semibold text-ink focus:border-[var(--color-accent-border)] focus:outline-none"
+            >
+              {NUTRITION_TRACKER_APPS.map((app) => (
+                <option key={app.id} value={app.id}>
+                  {app.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleOpenExternal(selectedTracker)}
+            className="flex min-h-[var(--spacing-touch)] items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-[11px] font-semibold text-accent-secondary transition-colors hover:border-accent-secondary hover:text-ink"
+          >
+            <ExternalLink size={13} aria-hidden="true" />
+            <span className="truncate">{selectedTracker.label}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenExternal(selectedNutrition)}
+            className="flex min-h-[var(--spacing-touch)] items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-[11px] font-semibold text-ink-secondary transition-colors hover:border-accent-secondary hover:text-ink"
+          >
+            <Utensils size={13} aria-hidden="true" />
+            <span className="truncate">{selectedNutrition.label}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const opened = triggerOpenHealthConnectSettings();
+              if (!opened) {
+                setNotice(
+                  'Auf dem Android-Gerät öffnet dieser Button direkt die Health-Connect-Einstellungen.'
+                );
+              }
+            }}
+            className="flex min-h-[var(--spacing-touch)] items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-[11px] font-semibold text-ink-secondary transition-colors hover:border-accent-secondary hover:text-ink"
+          >
+            <ShieldCheck size={13} aria-hidden="true" />
+            <span className="truncate">HC Rechte</span>
+          </button>
+        </div>
       </div>
 
-      {/* ===== STATUS-ANZEIGE: FEHLT / BERECHTIGUNG FEHLT / LETZTER SYNC ===== */}
+      {/* ===== STATUS-ANZEIGE ===== */}
       <div
         className={`mt-2.5 rounded-[var(--radius-control)] border bg-surface-elevated p-2.5 ${statusMeta.borderClass}`}
       >
@@ -303,7 +470,7 @@ export function HealthConnectSection({
         )}
       </div>
 
-      {/* ===== BERECHTIGUNGEN (3 BASIS + 2 OPTIONAL) ===== */}
+      {/* ===== BERECHTIGUNGEN (3 BASIS + 3 OPTIONAL INKL. ERNÄHRUNG) ===== */}
       <div className="mt-2.5 rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-ink">
@@ -315,7 +482,7 @@ export function HealthConnectSection({
             className="inline-flex min-h-[32px] items-center gap-1 text-[11px] font-semibold text-accent-secondary hover:underline"
           >
             <ShieldCheck size={12} aria-hidden="true" />
-            <span>Datenschutz-Hinweis</span>
+            <span>Datenschutz</span>
           </button>
         </div>
 
@@ -334,8 +501,8 @@ export function HealthConnectSection({
                       (optional)
                     </span>
                   )}
-                  <span className="block truncate font-mono text-[10px] text-ink-muted">
-                    {perm.key} · {perm.description}
+                  <span className="block truncate text-[10px] text-ink-muted">
+                    {perm.description}
                   </span>
                 </div>
                 <span
@@ -353,16 +520,13 @@ export function HealthConnectSection({
         {showPrivacyRationale && (
           <div className="mt-2 rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-oled p-2.5 text-[11px] leading-relaxed text-ink-secondary">
             <p className="font-semibold text-accent">
-              Datenschutz-Activity (Health Connect Rationale)
+              100 % lokal ohne Internet-Berechtigung
             </p>
             <p className="mt-1">
-              Diese App besitzt bewusst <strong className="text-ink">keine</strong>{' '}
-              Internet-Berechtigung. Alle aus Health Connect gelesenen Daten
-              (Schritte, Schlaf, Cardio-Trainings, optional Ruhepuls &amp; HRV)
-              bleiben ausschließlich in der lokalen SQLite-Datenbank auf deinem
-              Handy und verlassen das Gerät nur, wenn du selbst einen Export
-              oder ein Backup teilst. Manuell eingetragene Werte werden niemals
-              überschrieben.
+              Alle aus Health Connect gelesenen Daten (Schritte, Schlaf,
+              Trainings, gegessene Kalorien &amp; Makros, Ruhepuls &amp; HRV)
+              bleiben ausschließlich in deiner lokalen SQLite-Datenbank. Manuell
+              eingetragene Werte werden niemals überschrieben.
             </p>
           </div>
         )}
@@ -372,12 +536,12 @@ export function HealthConnectSection({
       <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-muted">
         <Info size={13} className="mt-0.5 shrink-0 text-ink-muted" />
         <span>
-          Health Connect liefert vor der ersten Berechtigung nur ca. 30 Tage
-          rückwirkend. Manuelle Einträge werden beim Sync niemals überschrieben.
+          Health Connect liefert bis zu 30 Tage rückwirkend. Bei Ernährung werden
+          ausschließlich gegessene Kalorien und Makros übernommen.
         </span>
       </p>
 
-      {/* ===== HAUPT-AKTIONEN: JETZT SYNCHRONISIEREN + CARDIO-FILTER ===== */}
+      {/* ===== HAUPT-AKTIONEN ===== */}
       <div className="mt-3 grid grid-cols-1 gap-2">
         <button
           type="button"
@@ -422,14 +586,14 @@ export function HealthConnectSection({
 
       {lastResult && (
         <p className="mt-2 font-mono text-[11px] text-ink-secondary tabular-nums">
-          Letzter Lauf #{lastResult.batchId}: {lastResult.daysTouched} Tage ·{' '}
-          {lastResult.exerciseSessionsStored} Einzel-Trainings ·{' '}
-          {lastResult.sleepNapsIgnored} Nickerchen ignoriert ·{' '}
-          {lastResult.protectedManualFields} manuelle Felder geschützt.
+          Lauf #{lastResult.batchId}: Schritte {lastResult.stepsDaysCount} ·
+          Schlaf {lastResult.sleepDaysCount} · Ernährung{' '}
+          {lastResult.nutritionDaysCount} · Trainings{' '}
+          {lastResult.exerciseSessionsStored} ·{' '}
+          {lastResult.protectedManualFields} manuell geschützt.
         </p>
       )}
 
-      {/* Nur in der Browser-Vorschau: Status-Ansichten prüfbar machen */}
       {snapshot?.isBrowserPreview && (
         <div className="mt-3 border-t border-[var(--color-divider)] pt-2.5">
           <p className="text-[10px] font-semibold tracking-wide text-ink-muted uppercase">

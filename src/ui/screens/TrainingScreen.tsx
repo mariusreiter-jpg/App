@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Disc3,
   Dumbbell,
   Pencil,
   Play,
@@ -9,6 +10,8 @@ import {
   Star,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
+import { MuscleGroupIllustration } from '../components/MuscleAnatomyVisual';
+import { PlateCalculatorModal } from '../components/PlateCalculatorModal';
 import { formatDecimalDe, formatIsoDateDe } from '../format/deFormat';
 import {
   listExercises,
@@ -23,7 +26,6 @@ import type {
 } from '../../data/catalog/types';
 import {
   formatRepTargetSummary,
-  formatRestRangeLabel,
   type ActiveProgramPlan,
   type RotationDayRecord,
   type WorkoutRecord,
@@ -67,6 +69,7 @@ export function TrainingScreen({
   const [allExercises, setAllExercises] = useState<ExerciseRecord[]>([]);
   const [machines, setMachines] = useState<MachineRecord[]>([]);
   const [expandedDayId, setExpandedDayId] = useState<number | null>(null);
+  const [plateCalcOpen, setPlateCalcOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -229,21 +232,32 @@ export function TrainingScreen({
 
   return (
     <div className="flex min-h-full flex-col bg-oled px-[var(--spacing-screen-x)] pt-4 pb-6">
-      <header className="mb-4">
-        <p className="text-xs font-medium text-ink-muted">
-          {plan
-            ? `Programm „${plan.program.name}“ · Start ${formatIsoDateDe(
-                plan.program.startDate
-              )}`
-            : 'Trainingsplan'}
-        </p>
-        <h1 className="mt-0.5 font-display text-[28px] font-semibold leading-tight tracking-tight text-white">
-          Training starten
-        </h1>
-        <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-          Wähle deinen Trainingstag frei oder stelle eigene Tage aus beliebigen
-          Blöcken zusammen.
-        </p>
+      <header className="mb-4 flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-ink-muted">
+            {plan
+              ? `Programm „${plan.program.name}“ · Start ${formatIsoDateDe(
+                  plan.program.startDate
+                )}`
+              : 'Trainingsplan'}
+          </p>
+          <h1 className="mt-0.5 font-display text-[28px] font-semibold leading-tight tracking-tight text-white">
+            Training starten
+          </h1>
+          <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+            Wähle deinen Trainingstag frei oder stelle eigene Tage aus Blöcken
+            zusammen.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setPlateCalcOpen(true)}
+          className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[14px] border border-hairline bg-surface px-3 text-xs font-semibold text-ink-secondary transition-colors hover:border-[var(--color-accent-border)] hover:text-white"
+        >
+          <Disc3 size={15} className="text-accent" aria-hidden="true" />
+          <span>Scheiben</span>
+        </button>
       </header>
 
       {error && (
@@ -348,29 +362,35 @@ export function TrainingScreen({
                             <p className="mb-1 text-[11px] font-semibold tracking-wide text-accent-secondary uppercase">
                               Block · {tmpl.name}
                             </p>
-                            <ol className="space-y-1">
+                            <ol className="space-y-1.5">
                               {tmpl.items.map((item, idx) => (
                                 <li
                                   key={item.id}
-                                  className="flex items-baseline justify-between gap-2 text-xs"
+                                  className="flex items-center justify-between gap-2.5 text-xs"
                                 >
-                                  <span className="truncate text-ink">
-                                    <span className="mr-1 font-mono text-[11px] text-ink-muted tabular-nums">
-                                      {idx + 1}.
-                                    </span>
-                                    {item.exerciseDisplayName}
-                                  </span>
-                                  <span className="shrink-0 font-mono text-[11px] text-ink-secondary tabular-nums">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <MuscleGroupIllustration
+                                      muscleName={item.muscleGroupName}
+                                      size="xs"
+                                    />
+                                    <div className="min-w-0">
+                                      <span className="block truncate font-medium text-ink">
+                                        <span className="mr-1 font-mono text-[11px] text-ink-muted tabular-nums">
+                                          {idx + 1}.
+                                        </span>
+                                        {item.exerciseDisplayName}
+                                      </span>
+                                      <span className="block text-[10px] text-ink-muted">
+                                        {item.muscleGroupName}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <span className="shrink-0 font-mono text-[11px] font-semibold text-ink-secondary tabular-nums">
                                     {item.targetSets}×{' '}
                                     {formatRepTargetSummary(
                                       item.repMin,
                                       item.repMax,
                                       item.setScheme
-                                    )}{' '}
-                                    ·{' '}
-                                    {formatRestRangeLabel(
-                                      item.restMinSeconds,
-                                      item.restMaxSeconds
                                     )}
                                   </span>
                                 </li>
@@ -446,6 +466,10 @@ export function TrainingScreen({
           <span>Freies Workout ohne Vorlage starten</span>
         </button>
       </div>
+      <PlateCalculatorModal
+        open={plateCalcOpen}
+        onClose={() => setPlateCalcOpen(false)}
+      />
     </div>
   );
 }

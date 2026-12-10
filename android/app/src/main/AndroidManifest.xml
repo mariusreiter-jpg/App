@@ -3,17 +3,28 @@
 
     <!-- Bewusst KEINE android.permission.INTERNET – reine Offline-/Local-First-App -->
 
-    <!-- Health Connect Leserechte laut docs/SPEC.md 3.7 (nur lesen, lokal) -->
+    <!-- Health Connect Leserechte (nur lesen, 100 % lokal) -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.READ_NUTRITION" />
     <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE_VARIABILITY" />
 
-    <!-- Sichtbarkeit für Health Connect SDK-Check (Android 11-13) & optionales Öffnen von Mi Fitness -->
+    <!-- Sichtbarkeit für Health Connect SDK-Check & Schnellstart gängiger Fitness-/Kalorien-Apps -->
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="com.xiaomi.wearable" />
+        <package android:name="com.garmin.android.apps.connectmobile" />
+        <package android:name="com.sec.android.app.shealth" />
+        <package android:name="com.google.android.apps.fitness" />
+        <package android:name="fi.polar.polarflow" />
+        <package android:name="com.fitbit.FitbitMobile" />
+        <package android:name="com.yazio.android" />
+        <package android:name="de.fddb.extender" />
+        <package android:name="com.cronometer.android.gold" />
+        <package android:name="com.sbs.strength" />
+        <package android:name="com.myfitnesspal.android" />
     </queries>
 
     <application

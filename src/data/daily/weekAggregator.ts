@@ -14,6 +14,10 @@ export interface ProgramWeekWindow {
 export interface WeeklyAverageSummary {
   loggedDaysCount: number;
   avgBodyweightKg: number | null;
+  avgCaloriesKcal: number | null;
+  avgProteinG: number | null;
+  avgCarbsG: number | null;
+  avgFatG: number | null;
   avgHungerScore: number | null;
   avgSteps: number | null;
   sumCardioMinutes: number | null;
@@ -195,6 +199,10 @@ function sumOfNumbers(values: ReadonlyArray<number | null | undefined>): number 
 function hasAnyDayData(day: DailyLogRecord): boolean {
   return (
     day.bodyweightKg !== null ||
+    day.caloriesKcal !== null ||
+    day.proteinG !== null ||
+    day.carbsG !== null ||
+    day.fatG !== null ||
     day.hungerScore !== null ||
     day.steps !== null ||
     day.cardioMinutes !== null ||
@@ -234,6 +242,10 @@ export function computeWeeklySummary(
   const dayWorkoutAggs = days.map((d) => aggregateDayWorkouts(d.workouts));
 
   const avgStepsRaw = meanOfNumbers(days.map((d) => d.steps));
+  const avgCaloriesRaw = meanOfNumbers(days.map((d) => d.caloriesKcal));
+  const avgProteinRaw = meanOfNumbers(days.map((d) => d.proteinG));
+  const avgCarbsRaw = meanOfNumbers(days.map((d) => d.carbsG));
+  const avgFatRaw = meanOfNumbers(days.map((d) => d.fatG));
   const avgSleepRaw = meanOfNumbers(days.map((d) => d.sleepDurationMinutes));
   const avgRhrRaw = meanOfNumbers(days.map((d) => d.restingHrBpm));
   const avgHrvRaw = meanOfNumbers(days.map((d) => d.hrvMs));
@@ -243,6 +255,10 @@ export function computeWeeklySummary(
   return {
     loggedDaysCount: days.filter(hasAnyDayData).length,
     avgBodyweightKg: meanOfNumbers(days.map((d) => d.bodyweightKg)),
+    avgCaloriesKcal: avgCaloriesRaw !== null ? Math.round(avgCaloriesRaw) : null,
+    avgProteinG: avgProteinRaw !== null ? Math.round(avgProteinRaw) : null,
+    avgCarbsG: avgCarbsRaw !== null ? Math.round(avgCarbsRaw) : null,
+    avgFatG: avgFatRaw !== null ? Math.round(avgFatRaw) : null,
     avgHungerScore: meanOfNumbers(days.map((d) => d.hungerScore)),
     avgSteps: avgStepsRaw !== null ? Math.round(avgStepsRaw) : null,
     sumCardioMinutes: sumOfNumbers(days.map((d) => d.cardioMinutes)),

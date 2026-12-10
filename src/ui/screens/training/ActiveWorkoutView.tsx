@@ -4,9 +4,11 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Disc3,
   ExternalLink,
   Flag,
   GitBranch,
+  History,
   Link2,
   Pause,
   Pencil,
@@ -14,14 +16,17 @@ import {
   Plus,
   RotateCcw,
   SlidersHorizontal,
+  Timer,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { AppCard } from '../../components/AppCard';
+import { MuscleGroupIllustration } from '../../components/MuscleAnatomyVisual';
 import {
   OptionalFieldDisplay,
   OptionalFieldInput,
 } from '../../components/OptionalFieldInput';
+import { PlateCalculatorModal } from '../../components/PlateCalculatorModal';
 import { ScrollWheelPicker } from '../../components/ScrollWheelPicker';
 import { SetRow, type LoggedSetItem } from '../../components/SetRow';
 import { StepperControl } from '../../components/StepperControl';
@@ -53,7 +58,6 @@ import {
 import {
   SET_TYPE_OPTIONS,
   formatRepTargetSummary,
-  formatRestRangeLabel,
   getTargetForSetIndex,
   isWorkingSetType,
   labelSetType,
@@ -215,12 +219,13 @@ export function ActiveWorkoutView({
   const [extrasExpanded, setExtrasExpanded] = useState<boolean>(false);
   const [savingSet, setSavingSet] = useState(false);
 
-  // Pausentimer
-  const [restSeconds, setRestSeconds] = useState<number>(120);
+  // Freie Pausen-Stoppuhr (zählt ab 00:00 hoch – ohne starres Limit oder Alarm)
+  const [restElapsedSeconds, setRestElapsedSeconds] = useState<number>(0);
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
 
-  // Sub-Screens: Übung tauschen / hinzufügen / Workout abschließen
+  // Sub-Screens: Übung tauschen / hinzufügen / Scheibenrechner / Workout abschließen
   const [pickerMode, setPickerMode] = useState<'none' | 'swap' | 'add'>('none');
+  const [plateCalcOpen, setPlateCalcOpen] = useState<boolean>(false);
   const [finishOpen, setFinishOpen] = useState<boolean>(false);
   const [confirmDiscard, setConfirmDiscard] = useState<boolean>(false);
 
@@ -318,7 +323,6 @@ export function ActiveWorkoutView({
       } else {
         setRepsFull(slot.repMin ?? 10);
       }
-      setRestSeconds(slot.restMinSeconds ?? 120);
     },
     [selectedSetupIdBySlot, workout.id]
   );
@@ -367,17 +371,11 @@ export function ActiveWorkoutView({
     }
   }, [effectiveEffort.value, effortValue]);
 
-  // Pausentimer-Tick
+  // Pausen-Stoppuhr-Tick (zählt frei nach oben ohne starre Vorgabe)
   useEffect(() => {
     if (!timerRunning) return;
     const timer = window.setInterval(() => {
-      setRestSeconds((prev) => {
-        if (prev <= 1) {
-          setTimerRunning(false);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setRestElapsedSeconds((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(timer);
   }, [timerRunning]);
@@ -456,7 +454,7 @@ export function ActiveWorkoutView({
         effortType: effectiveEffort.value,
         effortValue,
         tempo: tempo.trim() || null,
-        restSeconds: activeSlot.restMinSeconds ?? 120,
+        restSeconds: restElapsedSeconds > 0 ? restElapsedSeconds : null,
         intensityTechnique: intensityTechnique.trim() || null,
       });
 
@@ -470,7 +468,8 @@ export function ActiveWorkoutView({
 
       setEditingSetId(null);
       setRepsPartials(0);
-      setRestSeconds(activeSlot.restMinSeconds ?? 120);
+      // Stoppuhr automatisch ab 00:00 neu starten (rein informativ, kein Limit)
+      setRestElapsedSeconds(0);
       setTimerRunning(true);
       onWorkoutChanged();
     } finally {
@@ -834,17 +833,31 @@ export function ActiveWorkoutView({
         </AppCard>
       ) : (
         <>
-          {/* Aktuelle Übung: Titel, Zielbereich, Pause, Hinweise, Video-Link, Tauschen */}
+          {/* Aktuelle Übung: Muskel-Grafik, Titel, Zielbereich (ohne starre Pausenvorgabe), Tauschen */}
           <div>
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-ink-muted">
-                  {activeSlot.templateName} · Übung {activeSlotIdx + 1} von{' '}
-                  {slots.length}
-                </p>
-                <h1 className="mt-0.5 font-display text-2xl font-bold leading-tight tracking-wide text-headline">
-                  {activeSlot.exerciseDisplayName}
-                </h1>
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <MuscleGroupIllustration
+                  muscleName={activeSlot.muscleGroupName}
+                  size="sm"
+                />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-ink-muted">
+                    {activeSlot.muscleGroupName} · Übung {activeSlotIdx + 1} von{' '}
+                    {slots.length}
+                  </p>
+                  <h1 className="mt-0.5 font-display text-2xl font-bold leading-tight tracking-wide text-headline">
+                    {activeSlot.exerciseDisplayName}
+                  </h1>
+                  <p className="mt-1 font-mono text-xs font-semibold text-accent-secondary tabular-nums">
+                    {activeSlot.targetSets} Sätze ·{' '}
+                    {formatRepTargetSummary(
+                      activeSlot.repMin,
+                      activeSlot.repMax,
+                      activeSlot.setScheme
+                    )}
+                  </p>
+                </div>
               </div>
 
               <button
@@ -856,20 +869,6 @@ export function ActiveWorkoutView({
                 <span>Tauschen</span>
               </button>
             </div>
-
-            <p className="mt-1 font-mono text-xs font-semibold text-accent-secondary tabular-nums">
-              {activeSlot.targetSets} Sätze ·{' '}
-              {formatRepTargetSummary(
-                activeSlot.repMin,
-                activeSlot.repMax,
-                activeSlot.setScheme
-              )}{' '}
-              · Pause{' '}
-              {formatRestRangeLabel(
-                activeSlot.restMinSeconds,
-                activeSlot.restMaxSeconds
-              )}
-            </p>
 
             {/* Ausführungshinweis & Video-Link (Browser-Intent / externer Link) */}
             {(activeSlot.cues || safeVideoHref || editingVideoUrl) && (
@@ -1305,6 +1304,48 @@ export function ActiveWorkoutView({
               </div>
             )}
 
+            {/* Kompakter Direktvergleich: Letztes Mal + Scheibenrechner-Button */}
+            <div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-oled px-2.5 py-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                <History size={13} className="shrink-0 text-accent-secondary" aria-hidden="true" />
+                {(() => {
+                  const prevWorking = prevSessions[0]?.sets.filter((s) =>
+                    isWorkingSetType(s.setType)
+                  );
+                  const refSet =
+                    prevWorking?.[nextWorkingIndex] ?? prevWorking?.[0] ?? null;
+                  if (!refSet) {
+                    return (
+                      <span className="truncate text-ink-muted">
+                        Letztes Mal: noch kein Satz geloggt
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="truncate font-mono font-semibold text-ink-secondary tabular-nums">
+                      Letztes Mal: {formatWeightDe(refSet.loadKg)} kg ×{' '}
+                      {refSet.repsFull}
+                      {refSet.effortValue !== null
+                        ? ` (${refSet.effortType} ${formatDecimalDe(
+                            refSet.effortValue,
+                            1
+                          )})`
+                        : ''}
+                    </span>
+                  );
+                })()}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPlateCalcOpen(true)}
+                className="flex min-h-[34px] shrink-0 items-center gap-1 rounded-[8px] border border-[var(--color-accent-border)] bg-accent-soft px-2 text-[11px] font-bold text-accent hover:bg-accent hover:text-white"
+              >
+                <Disc3 size={13} aria-hidden="true" />
+                <span>Scheiben</span>
+              </button>
+            </div>
+
             {/* 3-Spalten Scroll-Rad (Gewicht / Wdh. / RIR oder RPE) */}
             <div className="grid grid-cols-3 gap-2">
               <ScrollWheelPicker
@@ -1333,6 +1374,44 @@ export function ActiveWorkoutView({
                 decimals={1}
                 onChange={setEffortValue}
               />
+            </div>
+
+            {/* Schnelltasten: −2,5 / +2,5 kg & −1 / +1 Wdh. */}
+            <div className="grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setLoadKg((prev) => Math.max(0, Number((prev - 2.5).toFixed(1))))
+                }
+                className="min-h-[40px] rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated font-mono text-xs font-bold text-ink-secondary hover:text-ink"
+              >
+                −2,5 kg
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setLoadKg((prev) =>
+                    Math.min(250, Number((prev + 2.5).toFixed(1)))
+                  )
+                }
+                className="min-h-[40px] rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft font-mono text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
+              >
+                +2,5 kg
+              </button>
+              <button
+                type="button"
+                onClick={() => setRepsFull((prev) => Math.max(1, prev - 1))}
+                className="min-h-[40px] rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated font-mono text-xs font-bold text-ink-secondary hover:text-ink"
+              >
+                −1 Wdh.
+              </button>
+              <button
+                type="button"
+                onClick={() => setRepsFull((prev) => Math.min(30, prev + 1))}
+                className="min-h-[40px] rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft font-mono text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
+              >
+                +1 Wdh.
+              </button>
             </div>
 
             {/* Extras: Zusatzgewicht, Partials, ggf. Tempo & Intensitätstechnik */}
@@ -1406,7 +1485,7 @@ export function ActiveWorkoutView({
               <span className="truncate whitespace-nowrap">
                 {editingSetId !== null
                   ? 'Änderung am Satz speichern'
-                  : `Satz #${currentSlotSets.length + 1} loggen & Pause starten`}
+                  : `Satz #${currentSlotSets.length + 1} loggen`}
               </span>
               <Check
                 size={18}
@@ -1416,37 +1495,33 @@ export function ActiveWorkoutView({
             </button>
           </AppCard>
 
-          {/* Pausentimer im unteren Daumenbereich */}
+          {/* Freie Pausen-Stoppuhr (zählt ab 00:00 nach oben – Pause nach Körpergefühl) */}
           <AppCard className="p-3">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <p className="text-[11px] font-medium text-ink-muted">
-                  Pausentimer · Ziel{' '}
-                  {formatRestRangeLabel(
-                    activeSlot.restMinSeconds,
-                    activeSlot.restMaxSeconds
-                  )}
+                <p className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
+                  <Timer size={13} className="text-accent-secondary" aria-hidden="true" />
+                  <span>
+                    Pausen-Stoppuhr · {timerRunning ? 'läuft (nach Gefühl)' : 'bereit'}
+                  </span>
                 </p>
-                <p className="font-mono text-2xl font-bold tabular-nums text-ink">
-                  {formatRestClock(restSeconds)}
+                <p
+                  className={`font-mono text-2xl font-bold tabular-nums ${
+                    timerRunning ? 'text-accent' : 'text-ink'
+                  }`}
+                >
+                  {formatRestClock(restElapsedSeconds)}
                 </p>
               </div>
 
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setRestSeconds((prev) => prev + 30)}
-                  className="min-h-[var(--spacing-touch)] rounded-[var(--radius-control)] border border-hairline bg-surface-elevated px-3 font-mono text-xs font-semibold text-ink-secondary whitespace-nowrap hover:bg-surface-pressed hover:text-ink"
-                >
-                  +30 s
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     setTimerRunning(false);
-                    setRestSeconds(activeSlot.restMinSeconds ?? 120);
+                    setRestElapsedSeconds(0);
                   }}
-                  aria-label="Pausentimer zurücksetzen"
+                  aria-label="Stoppuhr auf 00:00 zurücksetzen"
                   className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-elevated text-ink-secondary hover:bg-surface-pressed hover:text-ink"
                 >
                   <RotateCcw size={17} />
@@ -1454,7 +1529,7 @@ export function ActiveWorkoutView({
                 <button
                   type="button"
                   onClick={() => setTimerRunning((prev) => !prev)}
-                  aria-label={timerRunning ? 'Timer pausieren' : 'Timer starten'}
+                  aria-label={timerRunning ? 'Stoppuhr pausieren' : 'Stoppuhr starten'}
                   className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-accent-soft text-accent hover:bg-accent hover:text-ink-on-accent"
                 >
                   {timerRunning ? <Pause size={18} /> : <Play size={18} />}
@@ -1511,6 +1586,17 @@ export function ActiveWorkoutView({
           </button>
         )}
       </div>
+      <PlateCalculatorModal
+        open={plateCalcOpen}
+        initialWeightKg={loadKg}
+        onClose={() => setPlateCalcOpen(false)}
+        onApplyWeight={(kg) => {
+          const snapped = WHEEL_WEIGHT_OPTIONS.reduce((best, opt) =>
+            Math.abs(opt - kg) < Math.abs(best - kg) ? opt : best
+          );
+          setLoadKg(snapped);
+        }}
+      />
     </div>
   );
 }

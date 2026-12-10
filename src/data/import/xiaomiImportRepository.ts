@@ -29,6 +29,7 @@ export interface XiaomiPreviewDayRow {
   hrvMs: number | null;
   hrvDetail: string | null;
   restingHrBpm: number | null;
+  steps: number | null;
   willWriteFields: AutoCapableDailyFieldKey[];
   protectedManualFields: AutoCapableDailyFieldKey[];
   protectedHcFields: AutoCapableDailyFieldKey[];
@@ -85,6 +86,9 @@ function buildIncomingPatchForDay(day: XiaomiParsedDay): AutomaticDailyFieldsPat
   if (day.restingHr) {
     patch.resting_hr_bpm = day.restingHr.bpm;
   }
+  if (day.steps !== null) {
+    patch.steps = day.steps;
+  }
   return patch;
 }
 
@@ -107,6 +111,14 @@ function getExistingFieldValue(
       return existing.steps;
     case 'cardio_minutes':
       return existing.cardioMinutes;
+    case 'calories_kcal':
+      return existing.caloriesKcal;
+    case 'protein_g':
+      return existing.proteinG;
+    case 'carbs_g':
+      return existing.carbsG;
+    case 'fat_g':
+      return existing.fatG;
   }
 }
 
@@ -205,6 +217,7 @@ export function buildXiaomiImportPreviewSync(
       hrvMs: day.sleep?.avgHrvMs ?? null,
       hrvDetail: formatHrvDetail(day),
       restingHrBpm: day.restingHr?.bpm ?? null,
+      steps: day.steps,
       willWriteFields,
       protectedManualFields,
       protectedHcFields,
@@ -253,6 +266,7 @@ export function commitXiaomiImportSync(
       nightsFound: dataset.nightsFound,
       nightsWithHrv: dataset.nightsWithHrv,
       restingHrDaysFound: dataset.restingHrDaysFound,
+      stepsDaysFound: dataset.stepsDaysFound,
       daysNew: preview.daysNew,
       daysUpdated: preview.daysUpdated,
       daysSkipped: preview.daysSkipped,

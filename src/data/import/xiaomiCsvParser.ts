@@ -36,6 +36,7 @@ export interface XiaomiParsedDay {
   logDate: string;
   sleep: ParsedSleepNight | null;
   restingHr: ParsedRestingHrDay | null;
+  steps: number | null;
 }
 
 export interface XiaomiParseIssue {
@@ -58,6 +59,7 @@ export interface XiaomiParsedDataset {
   nightsFound: number;
   nightsWithHrv: number;
   restingHrDaysFound: number;
+  stepsDaysFound: number;
   napsSkipped: number;
   incompleteNights: number;
   issues: XiaomiParseIssue[];
@@ -216,6 +218,7 @@ export class XiaomiFitnessStreamParser {
   private readonly seenTimeKey = new Set<string>();
   private readonly sleepByDate = new Map<string, ParsedSleepNight>();
   private readonly rhrByDate = new Map<string, ParsedRestingHrDay>();
+  private readonly stepsByDate = new Map<string, number>();
   private readonly issues: XiaomiParseIssue[] = [];
 
   constructor(fileName: string) {
@@ -250,7 +253,7 @@ export class XiaomiFitnessStreamParser {
     // Schneller Vorfilter ohne vollständiges JSON-Parsing für nicht relevante Keys
     const cols = parseCsvLine(cleanLine);
     const key = (cols[this.keyColIdx] ?? '').trim();
-    if (key !== 'sleep' && key !== 'resting_heart_rate') {
+    if (key !== 'sleep' && key !== 'resting_heart_rate' && key !== 'steps') {
       this.rowsIgnoredOtherKeys += 1;
       return;
     }
@@ -290,7 +293,32 @@ export class XiaomiFitnessStreamParser {
       this.handleRestingHeartRate(payload, rowTimeUnix);
     } else if (key === 'sleep') {
       this.handleSleep(payload, rowTimeUnix);
+    } else if (key === 'steps') {
+      this.handleSteps(payload, rowTimeUnix);
     }
+  }
+
+  private handleSteps(
+    payload: Record<string, unknown>,
+    rowTimeUnix: number | null
+  ): void {
+    const count = asFiniteNumber(payload.steps);
+    const timeUnix = asFiniteNumber(payload.time) ?? rowTimeUnix;
+    if (count === null || timeUnix === null || count < 0 || count > 200_000) {
+      this.rowsRejected += 1;
+      this.issues.push({
+        lineNumber: this.lineNumber,
+        key: 'steps',
+        logDate: null,
+        reason: `Unplausible Schrittzahl (${String(payload.steps ?? 'leer')})`,
+      });
+      return;
+    }
+
+    const tzQuarter = asFiniteNumber(payload.timezone);
+    const local = formatUnixWithTimezone(timeUnix, tzQuarter);
+    const prev = this.stepsByDate.get(local.dateIso) ?? 0;
+    this.stepsByDate.set(local.dateIso, prev + Math.round(count));
   }
 
   private handleRestingHeartRate(
@@ -419,13 +447,18 @@ export class XiaomiFitnessStreamParser {
 
   finalize(): XiaomiParsedDataset {
     const allDates = Array.from(
-      new Set([...this.sleepByDate.keys(), ...this.rhrByDate.keys()])
+      new Set([
+        ...this.sleepByDate.keys(),
+        ...this.rhrByDate.keys(),
+        ...this.stepsByDate.keys(),
+      ])
     ).sort();
 
     const days: XiaomiParsedDay[] = allDates.map((logDate) => ({
       logDate,
       sleep: this.sleepByDate.get(logDate) ?? null,
       restingHr: this.rhrByDate.get(logDate) ?? null,
+      steps: this.stepsByDate.get(logDate) ?? null,
     }));
 
     const nightsFound = this.sleepByDate.size;
@@ -447,6 +480,7 @@ export class XiaomiFitnessStreamParser {
       nightsFound,
       nightsWithHrv,
       restingHrDaysFound: this.rhrByDate.size,
+      stepsDaysFound: this.stepsByDate.size,
       napsSkipped: this.napsSkipped,
       incompleteNights: this.incompleteNights,
       issues: this.issues,

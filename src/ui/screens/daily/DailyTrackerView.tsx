@@ -75,6 +75,10 @@ export function DailyTrackerView({
   // Lokale Entwurfs-Strings für saubere deutsche Komma- & Texteingabe (onBlur / Enter speichern)
   const [weightInput, setWeightInput] = useState('');
   const [weighTimeInput, setWeighTimeInput] = useState('');
+  const [caloriesInput, setCaloriesInput] = useState('');
+  const [proteinInput, setProteinInput] = useState('');
+  const [carbsInput, setCarbsInput] = useState('');
+  const [fatInput, setFatInput] = useState('');
   const [cravingsInput, setCravingsInput] = useState('');
   const [offPlanInput, setOffPlanInput] = useState('');
   const [digestionInput, setDigestionInput] = useState('');
@@ -95,6 +99,12 @@ export function DailyTrackerView({
       log.bodyweightKg !== null ? formatWeightDe(log.bodyweightKg) : ''
     );
     setWeighTimeInput(log.weighInTime ?? '');
+    setCaloriesInput(log.caloriesKcal !== null ? String(log.caloriesKcal) : '');
+    setProteinInput(
+      log.proteinG !== null ? String(Math.round(log.proteinG)) : ''
+    );
+    setCarbsInput(log.carbsG !== null ? String(Math.round(log.carbsG)) : '');
+    setFatInput(log.fatG !== null ? String(Math.round(log.fatG)) : '');
     setCravingsInput(log.cravingsText ?? '');
     setOffPlanInput(log.offPlanMealsText ?? '');
     setDigestionInput(log.digestionIssuesText ?? '');
@@ -258,23 +268,170 @@ export function DailyTrackerView({
         </div>
       </AppCard>
 
-      {/* ===== ABSCHNITT 1: ERNÄHRUNG ===== */}
+      {/* ===== ABSCHNITT 1: ERNÄHRUNG (GEGESSENE KALORIEN & MAKROS + HUNGER) ===== */}
       <AppCard className="p-3">
         <div className="mb-1 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-ink">Ernährung</h2>
+          <div>
+            <h2 className="text-sm font-semibold text-ink">Ernährung</h2>
+            <p className="text-[11px] text-ink-muted">
+              Tatsächlich gegessen · Health Connect oder manuell
+            </p>
+          </div>
           <FieldSourceControl source={log.fieldSources.hunger_score} />
         </div>
 
-        <ScoreSelector
-          label="Hunger"
-          value={log.hungerScore}
-          onChange={(val) => void onSavePatch({ hungerScore: val })}
-          onClear={() => void onSavePatch({ hungerScore: null })}
-          styleMode="numbers"
-          density="compact"
-          inverted
-          invertedHint="1 niedrig · 5 hoch"
-        />
+        {/* Gegessene Kalorien & Makronährstoffe */}
+        <div className="mt-2.5 grid grid-cols-2 gap-2">
+          {/* Gegessene Kalorien */}
+          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+            <div className="flex items-center justify-between gap-1">
+              <label
+                htmlFor="daily-calories"
+                className="text-xs font-medium text-ink-secondary"
+              >
+                Gegessen (kcal)
+              </label>
+              <FieldSourceControl
+                source={log.fieldSources.calories_kcal}
+                autoCapable
+                hasCachedAutoValue={Boolean(log.autoCache.calories_kcal)}
+                onResetToAuto={() => void onResetToAuto('calories_kcal')}
+              />
+            </div>
+            <input
+              id="daily-calories"
+              type="text"
+              inputMode="numeric"
+              value={caloriesInput}
+              onChange={(e) =>
+                setCaloriesInput(e.target.value.replace(/[^\d]/g, ''))
+              }
+              onBlur={() => {
+                const next = caloriesInput.trim() ? Number(caloriesInput) : null;
+                if (next !== log.caloriesKcal) {
+                  void onSavePatch({ caloriesKcal: next });
+                }
+              }}
+              placeholder="z. B. 2350"
+              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+            />
+          </div>
+
+          {/* Eiweiß */}
+          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+            <div className="flex items-center justify-between gap-1">
+              <label
+                htmlFor="daily-protein"
+                className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
+              >
+                <span className="h-2 w-2 rounded-full bg-[#2F80ED]" />
+                <span>Eiweiß (g)</span>
+              </label>
+              <FieldSourceControl
+                source={log.fieldSources.protein_g}
+                autoCapable
+                hasCachedAutoValue={Boolean(log.autoCache.protein_g)}
+                onResetToAuto={() => void onResetToAuto('protein_g')}
+              />
+            </div>
+            <input
+              id="daily-protein"
+              type="text"
+              inputMode="decimal"
+              value={proteinInput}
+              onChange={(e) => setProteinInput(e.target.value)}
+              onBlur={() => {
+                const next = parseDeNumberInput(proteinInput);
+                if (next !== log.proteinG) {
+                  void onSavePatch({ proteinG: next });
+                }
+              }}
+              placeholder="z. B. 200"
+              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+            />
+          </div>
+
+          {/* Kohlenhydrate */}
+          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+            <div className="flex items-center justify-between gap-1">
+              <label
+                htmlFor="daily-carbs"
+                className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
+              >
+                <span className="h-2 w-2 rounded-full bg-[#34D399]" />
+                <span>Carbs (g)</span>
+              </label>
+              <FieldSourceControl
+                source={log.fieldSources.carbs_g}
+                autoCapable
+                hasCachedAutoValue={Boolean(log.autoCache.carbs_g)}
+                onResetToAuto={() => void onResetToAuto('carbs_g')}
+              />
+            </div>
+            <input
+              id="daily-carbs"
+              type="text"
+              inputMode="decimal"
+              value={carbsInput}
+              onChange={(e) => setCarbsInput(e.target.value)}
+              onBlur={() => {
+                const next = parseDeNumberInput(carbsInput);
+                if (next !== log.carbsG) {
+                  void onSavePatch({ carbsG: next });
+                }
+              }}
+              placeholder="z. B. 250"
+              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+            />
+          </div>
+
+          {/* Fett */}
+          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+            <div className="flex items-center justify-between gap-1">
+              <label
+                htmlFor="daily-fat"
+                className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
+              >
+                <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
+                <span>Fett (g)</span>
+              </label>
+              <FieldSourceControl
+                source={log.fieldSources.fat_g}
+                autoCapable
+                hasCachedAutoValue={Boolean(log.autoCache.fat_g)}
+                onResetToAuto={() => void onResetToAuto('fat_g')}
+              />
+            </div>
+            <input
+              id="daily-fat"
+              type="text"
+              inputMode="decimal"
+              value={fatInput}
+              onChange={(e) => setFatInput(e.target.value)}
+              onBlur={() => {
+                const next = parseDeNumberInput(fatInput);
+                if (next !== log.fatG) {
+                  void onSavePatch({ fatG: next });
+                }
+              }}
+              placeholder="z. B. 60"
+              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="mt-2.5 border-t border-[var(--color-divider)] pt-1.5">
+          <ScoreSelector
+            label="Hunger"
+            value={log.hungerScore}
+            onChange={(val) => void onSavePatch({ hungerScore: val })}
+            onClear={() => void onSavePatch({ hungerScore: null })}
+            styleMode="numbers"
+            density="compact"
+            inverted
+            invertedHint="1 niedrig · 5 hoch"
+          />
+        </div>
 
         <div className="mt-2 space-y-2 border-t border-[var(--color-divider)] pt-2.5">
           <div>

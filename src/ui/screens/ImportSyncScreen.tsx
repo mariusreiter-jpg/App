@@ -48,6 +48,7 @@ const FIELD_LABELS: Record<string, string> = {
   waketime: 'Weckzeit',
   hrv_ms: 'HRV',
   resting_hr_bpm: 'Ruhepuls',
+  steps: 'Schritte',
 };
 
 /**
@@ -259,7 +260,7 @@ export function ImportSyncScreen({
         <div className="flex items-start justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-bold text-ink">
-              Xiaomi-Export (HRV, Ruhepuls, Schlaf)
+              Xiaomi-Export (HRV, Ruhepuls, Schlaf &amp; Schritte)
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
               Wähle das passwortgeschützte{' '}
@@ -267,10 +268,11 @@ export function ImportSyncScreen({
               <span className="font-mono text-ink">
                 …_hlth_center_fitness_data.csv
               </span>
-              . Nur <span className="font-mono text-ink">sleep</span> (inkl.{' '}
-              <span className="font-mono text-ink">avg_hrv</span>) und{' '}
-              <span className="font-mono text-ink">resting_heart_rate</span>{' '}
-              werden gestreamt.
+              . <span className="font-mono text-ink">sleep</span> (inkl.{' '}
+              <span className="font-mono text-ink">avg_hrv</span>),{' '}
+              <span className="font-mono text-ink">resting_heart_rate</span> und{' '}
+              <span className="font-mono text-ink">steps</span> werden gestreamt
+              (Health Connect &amp; manuelle Werte behalten Vorrang).
             </p>
           </div>
         </div>
@@ -407,10 +409,10 @@ export function ImportSyncScreen({
               {preview.summaryLine}
             </p>
             <p className="mt-1 font-mono text-[11px] text-ink-secondary tabular-nums">
-              Ruhepuls: {preview.dataset.restingHrDaysFound} Tage · Ignorierte
-              Keys: {preview.dataset.rowsIgnoredOtherKeys} · Nickerchen:{' '}
-              {preview.dataset.napsSkipped} · Unvollständig:{' '}
-              {preview.dataset.incompleteNights}
+              Schritte: {preview.dataset.stepsDaysFound} Tage · Ruhepuls:{' '}
+              {preview.dataset.restingHrDaysFound} Tage · Ignorierte Keys:{' '}
+              {preview.dataset.rowsIgnoredOtherKeys} · Nickerchen:{' '}
+              {preview.dataset.napsSkipped}
             </p>
             {(preview.protectedManualFieldCount > 0 ||
               preview.protectedHcFieldCount > 0) && (
@@ -431,6 +433,7 @@ export function ImportSyncScreen({
                 <tr className="border-b border-hairline bg-surface-elevated text-[11px] text-ink-muted">
                   <th className="py-2 pr-2 pl-2.5 font-semibold">Datum</th>
                   <th className="px-2 py-2 font-semibold">Schlaf</th>
+                  <th className="px-2 py-2 text-right font-semibold">Schr.</th>
                   <th className="px-2 py-2 text-right font-semibold">HRV</th>
                   <th className="px-2 py-2 text-right font-semibold">RHR</th>
                   <th className="py-2 pr-2.5 pl-2 text-right font-semibold">
@@ -475,6 +478,11 @@ export function ImportSyncScreen({
                         ) : (
                           <span className="text-ink-muted">–</span>
                         )}
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono whitespace-nowrap text-ink">
+                        {row.steps !== null
+                          ? row.steps.toLocaleString('de-DE')
+                          : '–'}
                       </td>
                       <td className="px-2 py-2 text-right font-mono whitespace-nowrap">
                         {row.hrvMs !== null ? (

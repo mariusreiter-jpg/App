@@ -94,6 +94,60 @@ export async function listMuscleGroups(): Promise<MuscleGroup[]> {
   }));
 }
 
+/**
+ * Legt eine eigene Muskelgruppe (z. B. Adduktoren, Abduktoren, Nacken, Unterarme) lokal an.
+ * Existiert der Name bereits (case-insensitive), wird die bestehende Gruppe zurückgegeben.
+ */
+export async function createMuscleGroup(name: string): Promise<MuscleGroup> {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error('Bitte einen Namen für die Muskelgruppe angeben.');
+  }
+  const db = await getLocalSqliteDb();
+
+  const existingRes = db.exec(
+    'SELECT id, name, sort_order FROM muscle_groups WHERE LOWER(name) = LOWER(?) LIMIT 1',
+    [trimmed]
+  );
+  const existing = existingRes[0]?.values[0];
+  if (existing) {
+    return {
+      id: Number(existing[0]),
+      name: String(existing[1]),
+      sortOrder: Number(existing[2]),
+    };
+  }
+
+  const maxRes = db.exec(
+    'SELECT COALESCE(MAX(sort_order), 0) FROM muscle_groups'
+  );
+  const nextOrder = Number(maxRes[0]?.values[0]?.[0] ?? 0) + 1;
+
+  db.run('INSERT INTO muscle_groups (name, sort_order) VALUES (?, ?)', [
+    trimmed,
+    nextOrder,
+  ]);
+  const newId = getLastInsertId(db);
+  await persistLocalSqliteDb();
+  return { id: newId, name: trimmed, sortOrder: nextOrder };
+}
+
+export async function deleteMuscleGroupIfUnused(id: number): Promise<void> {
+  const db = await getLocalSqliteDb();
+  const countRes = db.exec(
+    'SELECT COUNT(*) FROM exercises WHERE primary_muscle_group_id = ?',
+    [id]
+  );
+  const usedCount = Number(countRes[0]?.values[0]?.[0] ?? 0);
+  if (usedCount > 0) {
+    throw new Error(
+      `Diese Muskelgruppe wird noch von ${usedCount} Übung${usedCount === 1 ? '' : 'en'} verwendet.`
+    );
+  }
+  db.run('DELETE FROM muscle_groups WHERE id = ?', [id]);
+  await persistLocalSqliteDb();
+}
+
 export async function listExercises(
   includeArchived = false
 ): Promise<ExerciseRecord[]> {

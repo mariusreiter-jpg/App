@@ -11,6 +11,10 @@ export type GlucoseUnit = 'mmol/L' | 'mg/dL';
 export type DailyTrackedFieldKey =
   | 'bodyweight_kg'
   | 'weigh_in_time'
+  | 'calories_kcal'
+  | 'protein_g'
+  | 'carbs_g'
+  | 'fat_g'
   | 'hunger_score'
   | 'cravings_text'
   | 'off_plan_meals_text'
@@ -38,6 +42,10 @@ export type DailyTrackedFieldKey =
  */
 export const AUTO_CAPABLE_DAILY_FIELDS: ReadonlySet<DailyTrackedFieldKey> =
   new Set<DailyTrackedFieldKey>([
+    'calories_kcal',
+    'protein_g',
+    'carbs_g',
+    'fat_g',
     'steps',
     'cardio_minutes',
     'sleep_duration_minutes',
@@ -48,6 +56,10 @@ export const AUTO_CAPABLE_DAILY_FIELDS: ReadonlySet<DailyTrackedFieldKey> =
   ]);
 
 export type AutoCapableDailyFieldKey =
+  | 'calories_kcal'
+  | 'protein_g'
+  | 'carbs_g'
+  | 'fat_g'
   | 'steps'
   | 'cardio_minutes'
   | 'sleep_duration_minutes'
@@ -84,6 +96,14 @@ export interface DailyLogRecord {
   logDate: string; // YYYY-MM-DD
   bodyweightKg: number | null;
   weighInTime: string | null; // HH:MM
+  /** Gegessene Kalorien am Tag (kcal) – explizit NUR tatsächlich gegessen, nie Bedarf */
+  caloriesKcal: number | null;
+  /** Gegessenes Eiweiß am Tag (g) */
+  proteinG: number | null;
+  /** Gegessene Kohlenhydrate am Tag (g) */
+  carbsG: number | null;
+  /** Gegessenes Fett am Tag (g) */
+  fatG: number | null;
   hungerScore: number | null;
   cravingsText: string | null;
   offPlanMealsText: string | null;
@@ -242,6 +262,10 @@ export function createEmptyDailyLog(logDate: string): DailyLogRecord {
     logDate,
     bodyweightKg: null,
     weighInTime: null,
+    caloriesKcal: null,
+    proteinG: null,
+    carbsG: null,
+    fatG: null,
     hungerScore: null,
     cravingsText: null,
     offPlanMealsText: null,

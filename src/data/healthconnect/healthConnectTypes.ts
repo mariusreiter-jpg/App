@@ -7,6 +7,7 @@ export type HealthConnectPermissionKey =
   | 'READ_STEPS'
   | 'READ_SLEEP'
   | 'READ_EXERCISE'
+  | 'READ_NUTRITION'
   | 'READ_RESTING_HEART_RATE'
   | 'READ_HEART_RATE_VARIABILITY';
 
@@ -24,7 +25,7 @@ export const HEALTH_CONNECT_PERMISSIONS: ReadonlyArray<HealthConnectPermissionMe
       key: 'READ_STEPS',
       androidPermission: 'android.permission.health.READ_STEPS',
       label: 'Schritte',
-      description: 'Tagessumme (StepsRecord)',
+      description: 'Tagessumme (StepsRecord · Mi Fitness, Garmin, Samsung Health u. a.)',
       optional: false,
     },
     {
@@ -38,21 +39,28 @@ export const HEALTH_CONNECT_PERMISSIONS: ReadonlyArray<HealthConnectPermissionMe
       key: 'READ_EXERCISE',
       androidPermission: 'android.permission.health.READ_EXERCISE',
       label: 'Trainings (Cardio)',
-      description: 'Einzelne Band-Trainings & Cardio-Summe (ExerciseSessionRecord)',
+      description: 'Einzelne Tracker-Trainings & Cardio-Summe (ExerciseSessionRecord)',
       optional: false,
+    },
+    {
+      key: 'READ_NUTRITION',
+      androidPermission: 'android.permission.health.READ_NUTRITION',
+      label: 'Ernährung (gegessen)',
+      description: 'Gegessene kcal, Protein, Carbs & Fett aus YAZIO, FDDB, Cronometer u. a.',
+      optional: true,
     },
     {
       key: 'READ_RESTING_HEART_RATE',
       androidPermission: 'android.permission.health.READ_RESTING_HEART_RATE',
       label: 'Ruhepuls',
-      description: 'Optional, falls Mi Fitness liefert (RestingHeartRateRecord)',
+      description: 'Optional, falls Fitness-Tracker liefert (RestingHeartRateRecord)',
       optional: true,
     },
     {
       key: 'READ_HEART_RATE_VARIABILITY',
       androidPermission: 'android.permission.health.READ_HEART_RATE_VARIABILITY',
       label: 'HRV (RMSSD)',
-      description: 'Optional, falls vorhanden – sonst Xiaomi-CSV (HRV RMSSD)',
+      description: 'Optional über Tracker – sonst Xiaomi-CSV (HRV RMSSD)',
       optional: true,
     },
   ];
@@ -221,12 +229,22 @@ export interface RawHcHrvRecord {
   heartRateVariabilityMillis: number;
 }
 
+export interface RawHcNutritionRecord {
+  startTimeIso: string;
+  endTimeIso: string;
+  energyKcal?: number | null;
+  proteinG?: number | null;
+  carbsG?: number | null;
+  fatG?: number | null;
+}
+
 export interface RawHealthConnectPayload {
   syncedAtIso?: string;
   timeZone?: string; // Default: Europe/Berlin
   steps: RawHcStepsRecord[];
   sleepSessions: RawHcSleepSession[];
   exerciseSessions: RawHcExerciseSession[];
+  nutritionRecords?: RawHcNutritionRecord[];
   restingHeartRates?: RawHcRestingHrRecord[];
   hrvRecords?: RawHcHrvRecord[];
 }
@@ -239,6 +257,10 @@ export interface AggregatedHcDay {
   sleepDurationMinutes: number | null;
   bedtime: string | null; // HH:MM
   waketime: string | null; // HH:MM
+  caloriesKcal: number | null;
+  proteinG: number | null;
+  carbsG: number | null;
+  fatG: number | null;
   restingHrBpm: number | null;
   hrvMs: number | null;
 }
@@ -340,6 +362,19 @@ export function aggregateHealthConnectRecords(
     { durationMinutes: number; bedtime: string; waketime: string }
   >();
   const sessionsByDate = new Map<string, HcExerciseSessionItem[]>();
+  const nutritionByDate = new Map<
+    string,
+    {
+      kcal: number;
+      hasKcal: boolean;
+      protein: number;
+      hasProtein: boolean;
+      carbs: number;
+      hasCarbs: boolean;
+      fat: number;
+      hasFat: boolean;
+    }
+  >();
   const rhrSamplesByDate = new Map<string, number[]>();
   const hrvSamplesByDate = new Map<string, number[]>();
 
@@ -452,11 +487,83 @@ export function aggregateHealthConnectRecords(
     hrvSamplesByDate.set(dt.dateIso, list);
   }
 
+  // 6. Optional: Ernährung (gegessene Kalorien & Makros summiert pro lokalem Tag)
+  for (const nut of payload.nutritionRecords ?? []) {
+    recordsTotal += 1;
+    const start = formatDateAndTimeInZone(nut.startTimeIso, tz);
+    if (!start) {
+      recordsRejected += 1;
+      continue;
+    }
+    const kcal =
+      nut.energyKcal !== undefined &&
+      nut.energyKcal !== null &&
+      Number.isFinite(nut.energyKcal) &&
+      nut.energyKcal >= 0
+        ? nut.energyKcal
+        : null;
+    const protein =
+      nut.proteinG !== undefined &&
+      nut.proteinG !== null &&
+      Number.isFinite(nut.proteinG) &&
+      nut.proteinG >= 0
+        ? nut.proteinG
+        : null;
+    const carbs =
+      nut.carbsG !== undefined &&
+      nut.carbsG !== null &&
+      Number.isFinite(nut.carbsG) &&
+      nut.carbsG >= 0
+        ? nut.carbsG
+        : null;
+    const fat =
+      nut.fatG !== undefined &&
+      nut.fatG !== null &&
+      Number.isFinite(nut.fatG) &&
+      nut.fatG >= 0
+        ? nut.fatG
+        : null;
+
+    if (kcal === null && protein === null && carbs === null && fat === null) {
+      recordsRejected += 1;
+      continue;
+    }
+
+    const acc = nutritionByDate.get(start.dateIso) ?? {
+      kcal: 0,
+      hasKcal: false,
+      protein: 0,
+      hasProtein: false,
+      carbs: 0,
+      hasCarbs: false,
+      fat: 0,
+      hasFat: false,
+    };
+    if (kcal !== null) {
+      acc.kcal += kcal;
+      acc.hasKcal = true;
+    }
+    if (protein !== null) {
+      acc.protein += protein;
+      acc.hasProtein = true;
+    }
+    if (carbs !== null) {
+      acc.carbs += carbs;
+      acc.hasCarbs = true;
+    }
+    if (fat !== null) {
+      acc.fat += fat;
+      acc.hasFat = true;
+    }
+    nutritionByDate.set(start.dateIso, acc);
+  }
+
   // Alle gefundenen Tage zusammenführen
   const allDates = new Set<string>([
     ...stepsByDate.keys(),
     ...mainSleepByDate.keys(),
     ...sessionsByDate.keys(),
+    ...nutritionByDate.keys(),
     ...rhrSamplesByDate.keys(),
     ...hrvSamplesByDate.keys(),
   ]);
@@ -472,6 +579,8 @@ export function aggregateHealthConnectRecords(
       cardioSessions.length > 0
         ? cardioSessions.reduce((sum, s) => sum + s.durationMinutes, 0)
         : null;
+
+    const nut = nutritionByDate.get(logDate);
 
     const rhrList = rhrSamplesByDate.get(logDate);
     const restingHrBpm =
@@ -497,6 +606,10 @@ export function aggregateHealthConnectRecords(
       sleepDurationMinutes: sleep?.durationMinutes ?? null,
       bedtime: sleep?.bedtime ?? null,
       waketime: sleep?.waketime ?? null,
+      caloriesKcal: nut?.hasKcal ? Math.round(nut.kcal) : null,
+      proteinG: nut?.hasProtein ? Number(nut.protein.toFixed(1)) : null,
+      carbsG: nut?.hasCarbs ? Number(nut.carbs.toFixed(1)) : null,
+      fatG: nut?.hasFat ? Number(nut.fat.toFixed(1)) : null,
       restingHrBpm,
       hrvMs,
     };

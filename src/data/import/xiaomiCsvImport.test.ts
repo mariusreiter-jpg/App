@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import initSqlJs from 'sql.js';
-import { SCHEMA_V1_SQL } from '../db/schema';
+import { SCHEMA_LATEST_SQL } from '../db/schema';
 import { seedDatabaseIfEmpty } from '../db/seed';
 import {
   applyAutomaticFieldUpdatesSync,
@@ -53,11 +53,15 @@ async function runTests() {
   );
 
   assert.equal(dataset.rowsTotal, 15, '15 Datenzeilen erwartet');
-  assert.equal(dataset.rowsIgnoredOtherKeys, 7, '7 Nicht-Sleep/RHR-Zeilen ignoriert');
+  assert.equal(dataset.rowsIgnoredOtherKeys, 4, '4 Nicht-Sleep/RHR/Steps-Zeilen ignoriert');
   assert.equal(dataset.nightsFound, 5, '5 Nächte erwartet');
   assert.equal(dataset.nightsWithHrv, 4, '4 Nächte mit avg_hrv (1 ältere Nacht ohne HRV)');
   assert.equal(dataset.restingHrDaysFound, 3, '3 Ruhepuls-Tage erwartet');
+  assert.equal(dataset.stepsDaysFound, 1, '1 Schritte-Tag erwartet (2025-02-03)');
   assert.equal(dataset.rowsRejected, 0, 'Keine verworfenen Zeilen in Beispieldatei');
+
+  const feb03 = dataset.days.find((d) => d.logDate === '2025-02-03');
+  assert.equal(feb03?.steps, 106, '3 Schritt-Zeilen am 03.02.2025 (13 + 46 + 47 = 106)');
 
   // Prüfe, dass `duration` (374) verwendet wurde und NICHT `sleep_duration` (787)
   const dayJan31 = dataset.days.find((d) => d.logDate === '2025-01-31');
@@ -108,7 +112,7 @@ async function runTests() {
   });
   const db = new SQL.Database();
   db.run('PRAGMA foreign_keys = ON;');
-  db.run(SCHEMA_V1_SQL);
+  db.run(SCHEMA_LATEST_SQL);
   seedDatabaseIfEmpty(db);
 
   // Manueller HRV-Wert am 01.02.2025 + Health-Connect-Ruhepuls am 02.02.2025 vorbereiten
@@ -139,6 +143,10 @@ async function runTests() {
   assert.equal(afterFeb02.fieldSources.resting_hr_bpm, 'health_connect');
   assert.equal(afterFeb02.hrvMs, 44);
   assert.equal(afterFeb02.fieldSources.hrv_ms, 'xiaomi_csv');
+
+  const afterFeb03 = readDailyLogSync(db, '2025-02-03');
+  assert.equal(afterFeb03.steps, 106);
+  assert.equal(afterFeb03.fieldSources.steps, 'xiaomi_csv');
 
   // 6. Zweiter Import derselben Datei -> 100 % Duplikatschutz!
   const preview2 = buildXiaomiImportPreviewSync(db, dataset);

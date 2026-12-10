@@ -221,10 +221,10 @@ export function WeeklyOverviewView({
                 )}
                 {groupTab === 'ernaehrung' && (
                   <>
+                    <th className="px-2 py-2.5 text-right">kcal (geg.)</th>
+                    <th className="px-2 py-2.5 text-right">E / KH / F</th>
                     <th className="px-2 py-2.5 text-center">Hunger</th>
-                    <th className="px-2 py-2.5">Heißh.</th>
-                    <th className="px-2 py-2.5">Off-Plan</th>
-                    <th className="py-2.5 pr-3 pl-2">Verdauung</th>
+                    <th className="py-2.5 pr-3 pl-2">Notiz</th>
                   </>
                 )}
                 {groupTab === 'aktivitaet' && (
@@ -313,6 +313,18 @@ export function WeeklyOverviewView({
 
                     {groupTab === 'ernaehrung' && (
                       <>
+                        <td className="px-2 py-2.5 text-right font-mono text-ink">
+                          {day.caloriesKcal !== null
+                            ? formatIntegerDe(Math.round(day.caloriesKcal))
+                            : '–'}
+                        </td>
+                        <td className="px-2 py-2.5 text-right font-mono text-[11px] whitespace-nowrap text-ink-secondary">
+                          {day.proteinG !== null ||
+                          day.carbsG !== null ||
+                          day.fatG !== null
+                            ? `${day.proteinG !== null ? Math.round(day.proteinG) : '–'}/${day.carbsG !== null ? Math.round(day.carbsG) : '–'}/${day.fatG !== null ? Math.round(day.fatG) : '–'}`
+                            : '–'}
+                        </td>
                         <td
                           className={`px-2 py-2.5 text-center font-mono ${getScoreBadgeClasses(
                             day.hungerScore,
@@ -321,14 +333,11 @@ export function WeeklyOverviewView({
                         >
                           {day.hungerScore ?? '–'}
                         </td>
-                        <td className="max-w-[68px] truncate px-2 py-2.5 text-ink-secondary">
-                          {day.cravingsText ?? '–'}
-                        </td>
-                        <td className="max-w-[68px] truncate px-2 py-2.5 text-ink-secondary">
-                          {day.offPlanMealsText ?? '–'}
-                        </td>
-                        <td className="max-w-[68px] truncate py-2.5 pr-3 pl-2 text-ink-secondary">
-                          {day.digestionIssuesText ?? '–'}
+                        <td className="max-w-[76px] truncate py-2.5 pr-3 pl-2 text-ink-secondary">
+                          {day.offPlanMealsText ??
+                            day.cravingsText ??
+                            day.digestionIssuesText ??
+                            '–'}
                         </td>
                       </>
                     )}
@@ -481,6 +490,18 @@ export function WeeklyOverviewView({
 
                 {groupTab === 'ernaehrung' && (
                   <>
+                    <td className="px-2 py-3 text-right text-accent">
+                      {summary.avgCaloriesKcal !== null
+                        ? formatIntegerDe(summary.avgCaloriesKcal)
+                        : '–'}
+                    </td>
+                    <td className="px-2 py-3 text-right text-[11px] whitespace-nowrap">
+                      {summary.avgProteinG !== null ||
+                      summary.avgCarbsG !== null ||
+                      summary.avgFatG !== null
+                        ? `${summary.avgProteinG !== null ? Math.round(summary.avgProteinG) : '–'}/${summary.avgCarbsG !== null ? Math.round(summary.avgCarbsG) : '–'}/${summary.avgFatG !== null ? Math.round(summary.avgFatG) : '–'}`
+                        : '–'}
+                    </td>
                     <td
                       className={`px-2 py-3 text-center ${getScoreBadgeClasses(
                         summary.avgHungerScore,
@@ -491,11 +512,8 @@ export function WeeklyOverviewView({
                         ? formatDecimalDe(summary.avgHungerScore, 1)
                         : '–'}
                     </td>
-                    <td
-                      colSpan={3}
-                      className="py-3 pr-3 pl-2 text-right font-sans text-[11px] font-normal text-ink-muted"
-                    >
-                      {summary.loggedDaysCount}/7 Tage erfasst
+                    <td className="py-3 pr-3 pl-2 text-right font-sans text-[11px] font-normal text-ink-muted">
+                      {summary.loggedDaysCount}/7 T.
                     </td>
                   </>
                 )}

@@ -8,10 +8,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
+import { MuscleGroupIllustration } from '../components/MuscleAnatomyVisual';
 import { OptionalFieldDisplay } from '../components/OptionalFieldInput';
 import {
   createExercise,
   createMachine,
+  createMuscleGroup,
   createSetup,
   deleteMachine,
   listExercises,
@@ -93,6 +95,9 @@ export function UebungenScreen({
   const [confirmDeleteMachineId, setConfirmDeleteMachineId] = useState<
     number | null
   >(null);
+  const [showNewMuscleGroupForm, setShowNewMuscleGroupForm] = useState(false);
+  const [newMuscleGroupName, setNewMuscleGroupName] = useState('');
+  const [savingMuscleGroup, setSavingMuscleGroup] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -194,6 +199,28 @@ export function UebungenScreen({
     setOverlay({ kind: 'none' });
   };
 
+  const handleCreateMuscleGroup = async (rawName: string): Promise<MuscleGroup> => {
+    setSavingMuscleGroup(true);
+    setError(null);
+    try {
+      const created = await createMuscleGroup(rawName);
+      await reloadAll();
+      onDataChanged();
+      setNewMuscleGroupName('');
+      setShowNewMuscleGroupForm(false);
+      return created;
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Muskelgruppe konnte nicht angelegt werden.'
+      );
+      throw err;
+    } finally {
+      setSavingMuscleGroup(false);
+    }
+  };
+
   const handleToggleArchive = async (exercise: ExerciseRecord) => {
     await setExerciseArchived(exercise.id, !exercise.isArchived);
     await reloadAll();
@@ -245,6 +272,7 @@ export function UebungenScreen({
         initialExercise={overlay.editing}
         defaultMuscleGroupId={selectedMuscleGroupId}
         defaultMovement={selectedMovement ?? ''}
+        onCreateMuscleGroup={handleCreateMuscleGroup}
         onSave={handleSaveExercise}
         onCancel={() => setOverlay({ kind: 'none' })}
       />
@@ -440,77 +468,187 @@ export function UebungenScreen({
                 </p>
               </AppCard>
             ) : currentStep === 1 ? (
-              /* TAP 1: Muskelgruppe */
-              <div className="grid grid-cols-2 gap-2">
-                {muscleGroups.map((mg) => {
-                  const count = filteredExercises.filter(
-                    (e) => e.primaryMuscleGroupId === mg.id
-                  ).length;
-                  return (
-                    <button
-                      key={mg.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedMuscleGroupId(mg.id);
-                        setSelectedMovement(null);
-                      }}
-                      className="flex min-h-[var(--spacing-touch-lg)] items-center justify-between gap-2 rounded-[var(--radius-control)] border border-hairline bg-surface px-3.5 py-2.5 text-left transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-accent"
-                    >
-                      <div className="min-w-0">
-                        <span className="block truncate text-sm font-semibold text-ink">
-                          {mg.name}
-                        </span>
-                        <span className="block font-mono text-[11px] text-ink-muted tabular-nums">
-                          {count} {count === 1 ? 'Übung' : 'Übungen'}
-                        </span>
-                      </div>
-                      <ChevronRight
-                        className="h-4 w-4 shrink-0 text-ink-muted"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-            ) : currentStep === 2 ? (
-              /* TAP 2: Bewegung */
-              movementsInMuscleGroup.length === 0 ? (
-                <AppCard>
-                  <p className="text-sm font-semibold text-ink">
-                    Noch keine Übungen in „{selectedMuscleGroup?.name}“
-                  </p>
-                  <p className="mt-1 text-xs text-ink-secondary">
-                    Lege unten direkt deine erste Übung für diese Muskelgruppe
-                    an.
-                  </p>
-                </AppCard>
-              ) : (
-                <ul className="space-y-2">
-                  {movementsInMuscleGroup.map((mv) => (
-                    <li key={mv.name}>
+              /* TAP 1: Muskelgruppe mit Anatomie-Illustration + eigene Gruppe anlegen */
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  {muscleGroups.map((mg) => {
+                    const count = filteredExercises.filter(
+                      (e) => e.primaryMuscleGroupId === mg.id
+                    ).length;
+                    return (
                       <button
+                        key={mg.id}
                         type="button"
-                        onClick={() => setSelectedMovement(mv.name)}
-                        className="flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-between gap-3 rounded-[var(--radius-control)] border border-hairline bg-surface px-4 py-2.5 text-left transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-accent"
+                        onClick={() => {
+                          setSelectedMuscleGroupId(mg.id);
+                          setSelectedMovement(null);
+                        }}
+                        className="flex min-h-[82px] items-center gap-2.5 rounded-[var(--radius-control)] border border-hairline bg-surface px-2.5 py-2 text-left transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-accent"
                       >
-                        <div className="min-w-0">
+                        <MuscleGroupIllustration muscleName={mg.name} size="md" />
+                        <div className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-semibold text-ink">
-                            {mv.name}
+                            {mg.name}
                           </span>
-                          <span className="block font-mono text-[11px] text-ink-muted tabular-nums">
-                            {mv.count}{' '}
-                            {mv.count === 1 ? 'Variante' : 'Varianten'}
+                          <span className="mt-0.5 block font-mono text-[11px] text-ink-muted tabular-nums">
+                            {count} {count === 1 ? 'Übung' : 'Übungen'}
                           </span>
                         </div>
                         <ChevronRight
-                          className="h-4 w-4 shrink-0 text-accent"
+                          className="h-4 w-4 shrink-0 text-ink-muted"
                           aria-hidden="true"
                         />
                       </button>
-                    </li>
-                  ))}
-                </ul>
-              )
+                    );
+                  })}
+                </div>
+
+                {/* Eigene Muskelgruppe hinzufügen (z. B. Adduktoren, Abduktoren, Nacken) */}
+                {showNewMuscleGroupForm ? (
+                  <AppCard className="space-y-3 border-[var(--color-accent-border)]">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-ink">
+                        Neue Muskelgruppe anlegen
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowNewMuscleGroupForm(false)}
+                        className="text-xs font-medium text-ink-muted hover:text-ink"
+                      >
+                        Schließen
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <MuscleGroupIllustration
+                        muscleName={newMuscleGroupName || 'Adduktoren'}
+                        size="sm"
+                      />
+                      <input
+                        type="text"
+                        value={newMuscleGroupName}
+                        onChange={(e) => setNewMuscleGroupName(e.target.value)}
+                        placeholder="z. B. Adduktoren, Abduktoren, Nacken …"
+                        className="min-h-[var(--spacing-touch)] min-w-0 flex-1 rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-3 text-sm text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {['Adduktoren', 'Abduktoren', 'Nacken', 'Unterarme', 'Unterer Rücken']
+                        .filter(
+                          (suggestion) =>
+                            !muscleGroups.some(
+                              (mg) =>
+                                mg.name.toLowerCase() ===
+                                suggestion.toLowerCase()
+                            )
+                        )
+                        .map((suggestion) => (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() => setNewMuscleGroupName(suggestion)}
+                            className="min-h-[34px] rounded-[var(--radius-sm)] border border-hairline bg-oled px-2.5 text-xs font-medium text-ink-secondary hover:border-[var(--color-accent-border)] hover:text-ink"
+                          >
+                            + {suggestion}
+                          </button>
+                        ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingMuscleGroup || !newMuscleGroupName.trim()}
+                      onClick={() => {
+                        void handleCreateMuscleGroup(newMuscleGroupName).then(
+                          (created) => {
+                            setSelectedMuscleGroupId(created.id);
+                            setSelectedMovement(null);
+                          }
+                        );
+                      }}
+                      className="flex min-h-[var(--spacing-touch)] w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-accent px-3 text-xs font-bold text-ink-on-accent disabled:opacity-50"
+                    >
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {savingMuscleGroup
+                          ? 'Speichere …'
+                          : 'Muskelgruppe speichern'}
+                      </span>
+                    </button>
+                  </AppCard>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewMuscleGroupForm(true)}
+                    className="flex min-h-[var(--spacing-touch)] w-full items-center justify-center gap-2 rounded-[var(--radius-control)] border border-dashed border-white/15 bg-surface/60 px-3 text-xs font-semibold text-ink-secondary transition-colors hover:border-[var(--color-accent-border)] hover:text-ink"
+                  >
+                    <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
+                    <span>Eigene Muskelgruppe hinzufügen (z. B. Adduktoren)</span>
+                  </button>
+                )}
+              </div>
+            ) : currentStep === 2 ? (
+              /* TAP 2: Bewegung */
+              <div className="space-y-2.5">
+                {selectedMuscleGroup && (
+                  <div className="flex items-center gap-3 rounded-[var(--radius-control)] bg-surface px-3 py-2.5">
+                    <MuscleGroupIllustration
+                      muscleName={selectedMuscleGroup.name}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-ink">
+                        {selectedMuscleGroup.name}
+                      </p>
+                      <p className="text-[11px] text-ink-muted">
+                        {exercisesInMuscleGroup.length}{' '}
+                        {exercisesInMuscleGroup.length === 1
+                          ? 'Übung'
+                          : 'Übungen'}{' '}
+                        in {movementsInMuscleGroup.length}{' '}
+                        {movementsInMuscleGroup.length === 1
+                          ? 'Bewegung'
+                          : 'Bewegungen'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {movementsInMuscleGroup.length === 0 ? (
+                  <AppCard>
+                    <p className="text-sm font-semibold text-ink">
+                      Noch keine Übungen in „{selectedMuscleGroup?.name}“
+                    </p>
+                    <p className="mt-1 text-xs text-ink-secondary">
+                      Lege unten direkt deine erste Übung für diese Muskelgruppe
+                      an.
+                    </p>
+                  </AppCard>
+                ) : (
+                  <ul className="space-y-2">
+                    {movementsInMuscleGroup.map((mv) => (
+                      <li key={mv.name}>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMovement(mv.name)}
+                          className="flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-between gap-3 rounded-[var(--radius-control)] border border-hairline bg-surface px-4 py-2.5 text-left transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-accent"
+                        >
+                          <div className="min-w-0">
+                            <span className="block truncate text-sm font-semibold text-ink">
+                              {mv.name}
+                            </span>
+                            <span className="block font-mono text-[11px] text-ink-muted tabular-nums">
+                              {mv.count}{' '}
+                              {mv.count === 1 ? 'Variante' : 'Varianten'}
+                            </span>
+                          </div>
+                          <ChevronRight
+                            className="h-4 w-4 shrink-0 text-accent"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             ) : (
               /* TAP 3: Equipment / Variante */
               <ul className="space-y-2">

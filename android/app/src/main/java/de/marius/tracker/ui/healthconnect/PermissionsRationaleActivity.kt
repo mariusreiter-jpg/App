@@ -73,7 +73,7 @@ class PermissionsRationaleActivity : ComponentActivity() {
             text = buildString {
                 appendLine("Warum fragt diese App nach Health-Connect-Leserechten?")
                 appendLine()
-                appendLine("• Schritte, Schlaf & Cardio-Trainings (Basis) sowie optional Ruhepuls & HRV werden ausschließlich lokal in deine private Datenbank übernommen.")
+                appendLine("• Schritte, Schlaf & Cardio-Trainings (z. B. aus Mi Fitness, Garmin Connect, Samsung Health) sowie optional gegessene Kalorien & Makros (z. B. YAZIO, FDDB, Cronometer), Ruhepuls & HRV werden ausschließlich lokal in deine private Datenbank übernommen.")
                 appendLine("• Die App besitzt bewusst KEINE Internet-Berechtigung.")
                 appendLine("• Keine Daten verlassen jemals dein Gerät, außer wenn du selbst einen Export oder ein Backup teilst.")
                 appendLine("• Manuell von dir eingetragene Werte werden beim Sync niemals automatisch überschrieben.")

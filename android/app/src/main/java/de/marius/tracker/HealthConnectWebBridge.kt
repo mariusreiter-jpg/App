@@ -1,14 +1,18 @@
 package de.marius.tracker
 
 import android.content.Context
+import android.content.Intent
 import android.webkit.JavascriptInterface
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
+import androidx.health.connect.client.records.NutritionRecord
+import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import kotlinx.coroutines.Dispatchers
@@ -16,8 +20,12 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Period
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import kotlin.reflect.KClass
 
 /**
  * Javascript-Brücke (`window.AndroidHealthConnect`) direkt zu
@@ -31,6 +39,7 @@ class HealthConnectWebBridge(
         val PERM_STEPS = HealthPermission.getReadPermission(StepsRecord::class)
         val PERM_SLEEP = HealthPermission.getReadPermission(SleepSessionRecord::class)
         val PERM_EXERCISE = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
+        val PERM_NUTRITION = HealthPermission.getReadPermission(NutritionRecord::class)
         val PERM_RHR = HealthPermission.getReadPermission(RestingHeartRateRecord::class)
         val PERM_HRV = HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class)
 
@@ -38,6 +47,7 @@ class HealthConnectWebBridge(
             PERM_STEPS,
             PERM_SLEEP,
             PERM_EXERCISE,
+            PERM_NUTRITION,
             PERM_RHR,
             PERM_HRV,
         )
@@ -46,9 +56,12 @@ class HealthConnectWebBridge(
             PERM_STEPS to "READ_STEPS",
             PERM_SLEEP to "READ_SLEEP",
             PERM_EXERCISE to "READ_EXERCISE",
+            PERM_NUTRITION to "READ_NUTRITION",
             PERM_RHR to "READ_RESTING_HEART_RATE",
             PERM_HRV to "READ_HEART_RATE_VARIABILITY",
         )
+
+        private const val MAX_PAGES = 50
     }
 
     @JavascriptInterface
@@ -86,19 +99,70 @@ class HealthConnectWebBridge(
     }
 
     @JavascriptInterface
-    fun openMiFitness(): Boolean {
+    fun openAppPackage(packageName: String): Boolean {
+        if (packageName.isBlank()) return false
         return runCatching {
-            val intent = context.packageManager.getLaunchIntentForPackage("com.xiaomi.wearable")
+            val intent = context.packageManager.getLaunchIntentForPackage(packageName)
                 ?: return false
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun openMiFitness(): Boolean {
+        return openAppPackage("com.xiaomi.wearable")
+    }
+
+    @JavascriptInterface
+    fun openHealthConnectSettings(): Boolean {
+        return runCatching {
+            val intent = Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             context.startActivity(intent)
             true
         }.getOrDefault(false)
     }
 
     /**
+     * Liest alle Seiten eines Health-Connect-Record-Typs (newest-first + Pagination),
+     * damit Daten niemals bei der 1.000-Record-Seitengrenze abgeschnitten werden.
+     */
+    private suspend fun <T : Record> readAllRecords(
+        client: HealthConnectClient,
+        recordType: KClass<T>,
+        range: TimeRangeFilter,
+    ): List<T> {
+        val all = mutableListOf<T>()
+        var pageToken: String? = null
+        var pages = 0
+        do {
+            val response = client.readRecords(
+                ReadRecordsRequest(
+                    recordType = recordType,
+                    timeRangeFilter = range,
+                    ascendingOrder = false,
+                    pageSize = 1000,
+                    pageToken = pageToken,
+                )
+            )
+            all.addAll(response.records)
+            pageToken = response.pageToken
+            pages += 1
+        } while (!pageToken.isNullOrEmpty() && pages < MAX_PAGES)
+        return all
+    }
+
+    /**
      * Liest die letzten 30 Tage aus Health Connect (nur erteilte Leserechte) und liefert das
      * JSON-Format, das `healthConnectRepository.ts` direkt verarbeitet und in SQLite speichert.
+     *
+     * Für Schritte wird primär `aggregateGroupByPeriod(Period.ofDays(1))` verwendet:
+     * - Offizielle Health-Connect-Deduplizierung (Band + Handy werden nie doppelt gezählt)
+     * - 1 sauberer Tageswert pro Tag (keine Abschneidung bei > 1.000 Einzel-Chunks!)
+     * - Fallback auf paginiertes `readRecords(StepsRecord::class)`, falls leer/Fehler.
      */
     @JavascriptInterface
     fun syncNowJson(): String {
@@ -110,100 +174,204 @@ class HealthConnectWebBridge(
             runCatching {
                 val client = HealthConnectClient.getOrCreate(context)
                 val granted = client.permissionController.getGrantedPermissions()
+                val zone = ZoneId.systemDefault()
                 val now = Instant.now()
                 val start = now.minus(30, ChronoUnit.DAYS)
                 val range = TimeRangeFilter.between(start, now)
 
                 val stepsArray = JSONArray()
                 if (granted.contains(PERM_STEPS)) {
-                    val response = client.readRecords(
-                        ReadRecordsRequest(StepsRecord::class, timeRangeFilter = range)
-                    )
-                    for (r in response.records) {
-                        stepsArray.put(
-                            JSONObject().apply {
-                                put("startTimeIso", r.startTime.toString())
-                                put("endTimeIso", r.endTime.toString())
-                                put("count", r.count)
-                            }
+                    var aggregatedAdded = 0
+                    runCatching {
+                        val today = LocalDate.now(zone)
+                        val startLocal = today.minusDays(29).atStartOfDay()
+                        val endLocal = LocalDateTime.now(zone).let { current ->
+                            if (current.isAfter(startLocal)) current else startLocal.plusMinutes(1)
+                        }
+                        val buckets = client.aggregateGroupByPeriod(
+                            AggregateGroupByPeriodRequest(
+                                metrics = setOf(StepsRecord.COUNT_TOTAL),
+                                timeRangeFilter = TimeRangeFilter.between(startLocal, endLocal),
+                                timeRangeSlicer = Period.ofDays(1),
+                            )
                         )
+                        for (bucket in buckets) {
+                            val totalSteps = bucket.result[StepsRecord.COUNT_TOTAL] ?: 0L
+                            if (totalSteps > 0L) {
+                                stepsArray.put(
+                                    JSONObject().apply {
+                                        put("startTimeIso", bucket.startTime.atZone(zone).toInstant().toString())
+                                        put("endTimeIso", bucket.endTime.atZone(zone).toInstant().toString())
+                                        put("count", totalSteps)
+                                    }
+                                )
+                                aggregatedAdded += 1
+                            }
+                        }
+                    }
+
+                    // Fallback auf vollständig paginierte Roh-Records, falls Aggregate leer bleibt
+                    if (aggregatedAdded == 0) {
+                        runCatching {
+                            val records = readAllRecords(client, StepsRecord::class, range)
+                            for (r in records) {
+                                if (r.count > 0L) {
+                                    stepsArray.put(
+                                        JSONObject().apply {
+                                            put("startTimeIso", r.startTime.toString())
+                                            put("endTimeIso", r.endTime.toString())
+                                            put("count", r.count)
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 val sleepArray = JSONArray()
                 if (granted.contains(PERM_SLEEP)) {
-                    val response = client.readRecords(
-                        ReadRecordsRequest(SleepSessionRecord::class, timeRangeFilter = range)
-                    )
-                    for (r in response.records) {
-                        sleepArray.put(
-                            JSONObject().apply {
-                                put("id", r.metadata.id)
-                                put("startTimeIso", r.startTime.toString())
-                                put("endTimeIso", r.endTime.toString())
-                            }
-                        )
+                    runCatching {
+                        val records = readAllRecords(client, SleepSessionRecord::class, range)
+                        for (r in records) {
+                            sleepArray.put(
+                                JSONObject().apply {
+                                    put("id", r.metadata.id)
+                                    put("startTimeIso", r.startTime.toString())
+                                    put("endTimeIso", r.endTime.toString())
+                                }
+                            )
+                        }
                     }
                 }
 
                 val exerciseArray = JSONArray()
                 if (granted.contains(PERM_EXERCISE)) {
-                    val response = client.readRecords(
-                        ReadRecordsRequest(ExerciseSessionRecord::class, timeRangeFilter = range)
-                    )
-                    for (r in response.records) {
-                        exerciseArray.put(
-                            JSONObject().apply {
-                                put("id", r.metadata.id)
-                                put("exerciseType", mapExerciseType(r.exerciseType))
-                                put("title", r.title ?: "")
-                                put("startTimeIso", r.startTime.toString())
-                                put("endTimeIso", r.endTime.toString())
-                                put("sourceApp", r.metadata.dataOrigin.packageName)
-                            }
-                        )
+                    runCatching {
+                        val records = readAllRecords(client, ExerciseSessionRecord::class, range)
+                        for (r in records) {
+                            exerciseArray.put(
+                                JSONObject().apply {
+                                    put("id", r.metadata.id)
+                                    put("exerciseType", mapExerciseType(r.exerciseType))
+                                    put("title", r.title ?: "")
+                                    put("startTimeIso", r.startTime.toString())
+                                    put("endTimeIso", r.endTime.toString())
+                                    put("sourceApp", r.metadata.dataOrigin.packageName)
+                                }
+                            )
+                        }
                     }
                 }
 
                 val rhrArray = JSONArray()
                 if (granted.contains(PERM_RHR)) {
-                    val response = client.readRecords(
-                        ReadRecordsRequest(RestingHeartRateRecord::class, timeRangeFilter = range)
-                    )
-                    for (r in response.records) {
-                        rhrArray.put(
-                            JSONObject().apply {
-                                put("timeIso", r.time.toString())
-                                put("beatsPerMinute", r.beatsPerMinute)
-                            }
-                        )
+                    runCatching {
+                        val records = readAllRecords(client, RestingHeartRateRecord::class, range)
+                        for (r in records) {
+                            rhrArray.put(
+                                JSONObject().apply {
+                                    put("timeIso", r.time.toString())
+                                    put("beatsPerMinute", r.beatsPerMinute)
+                                }
+                            )
+                        }
                     }
                 }
 
                 val hrvArray = JSONArray()
                 if (granted.contains(PERM_HRV)) {
-                    val response = client.readRecords(
-                        ReadRecordsRequest(
+                    runCatching {
+                        val records = readAllRecords(
+                            client,
                             HeartRateVariabilityRmssdRecord::class,
-                            timeRangeFilter = range
+                            range,
                         )
-                    )
-                    for (r in response.records) {
-                        hrvArray.put(
-                            JSONObject().apply {
-                                put("timeIso", r.time.toString())
-                                put("heartRateVariabilityMillis", r.heartRateVariabilityMillis)
+                        for (r in records) {
+                            hrvArray.put(
+                                JSONObject().apply {
+                                    put("timeIso", r.time.toString())
+                                    put("heartRateVariabilityMillis", r.heartRateVariabilityMillis)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                val nutritionArray = JSONArray()
+                if (granted.contains(PERM_NUTRITION)) {
+                    var nutritionBucketsAdded = 0
+                    runCatching {
+                        val today = LocalDate.now(zone)
+                        val startLocal = today.minusDays(29).atStartOfDay()
+                        val endLocal = LocalDateTime.now(zone).let { current ->
+                            if (current.isAfter(startLocal)) current else startLocal.plusMinutes(1)
+                        }
+                        val buckets = client.aggregateGroupByPeriod(
+                            AggregateGroupByPeriodRequest(
+                                metrics = setOf(
+                                    NutritionRecord.ENERGY_TOTAL,
+                                    NutritionRecord.PROTEIN_TOTAL,
+                                    NutritionRecord.TOTAL_CARBOHYDRATE_TOTAL,
+                                    NutritionRecord.TOTAL_FAT_TOTAL,
+                                ),
+                                timeRangeFilter = TimeRangeFilter.between(startLocal, endLocal),
+                                timeRangeSlicer = Period.ofDays(1),
+                            )
+                        )
+                        for (bucket in buckets) {
+                            val kcal = bucket.result[NutritionRecord.ENERGY_TOTAL]?.inKilocalories
+                            val protein = bucket.result[NutritionRecord.PROTEIN_TOTAL]?.inGrams
+                            val carbs = bucket.result[NutritionRecord.TOTAL_CARBOHYDRATE_TOTAL]?.inGrams
+                            val fat = bucket.result[NutritionRecord.TOTAL_FAT_TOTAL]?.inGrams
+                            if (kcal != null || protein != null || carbs != null || fat != null) {
+                                nutritionArray.put(
+                                    JSONObject().apply {
+                                        put("startTimeIso", bucket.startTime.atZone(zone).toInstant().toString())
+                                        put("endTimeIso", bucket.endTime.atZone(zone).toInstant().toString())
+                                        if (kcal != null) put("energyKcal", kcal)
+                                        if (protein != null) put("proteinG", protein)
+                                        if (carbs != null) put("carbsG", carbs)
+                                        if (fat != null) put("fatG", fat)
+                                    }
+                                )
+                                nutritionBucketsAdded += 1
                             }
-                        )
+                        }
+                    }
+
+                    if (nutritionBucketsAdded == 0) {
+                        runCatching {
+                            val records = readAllRecords(client, NutritionRecord::class, range)
+                            for (r in records) {
+                                val kcal = r.energy?.inKilocalories
+                                val protein = r.protein?.inGrams
+                                val carbs = r.totalCarbohydrate?.inGrams
+                                val fat = r.totalFat?.inGrams
+                                if (kcal != null || protein != null || carbs != null || fat != null) {
+                                    nutritionArray.put(
+                                        JSONObject().apply {
+                                            put("startTimeIso", r.startTime.toString())
+                                            put("endTimeIso", r.endTime.toString())
+                                            if (kcal != null) put("energyKcal", kcal)
+                                            if (protein != null) put("proteinG", protein)
+                                            if (carbs != null) put("carbsG", carbs)
+                                            if (fat != null) put("fatG", fat)
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 JSONObject().apply {
                     put("syncedAtIso", now.toString())
-                    put("timeZone", ZoneId.systemDefault().id)
+                    put("timeZone", zone.id)
                     put("steps", stepsArray)
                     put("sleepSessions", sleepArray)
                     put("exerciseSessions", exerciseArray)
+                    put("nutritionRecords", nutritionArray)
                     put("restingHeartRates", rhrArray)
                     put("hrvRecords", hrvArray)
                 }.toString()

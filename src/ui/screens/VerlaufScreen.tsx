@@ -3,24 +3,35 @@ import {
   Activity,
   ArrowUpRight,
   Dumbbell,
+  Flame,
   Footprints,
   HeartPulse,
+  Layers,
   Moon,
   Scale,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
 import {
+  BodyVolumeHeatmap,
+  MuscleGroupIllustration,
+} from '../components/MuscleAnatomyVisual';
+import {
   getDailyTrendPoints,
   getExerciseProgression,
   getLoggedExerciseSetups,
+  getMuscleGroupVolumeReport,
+  getRecentWorkoutsForVolumeFilter,
   type BiofeedbackMetricKey,
   type DailyTrendPoint,
   type ExerciseProgressPoint,
   type LoggedSetupSummary,
+  type MuscleVolumeReport,
+  type WorkoutVolumeOption,
 } from '../../data/verlauf/verlaufRepository';
 import {
   formatDecimalDe,
   formatDurationMinutesHhMm,
+  formatIntegerDe,
   formatIsoDateDe,
   formatWeightDe,
 } from '../format/deFormat';
@@ -67,6 +78,17 @@ const BIOFEEDBACK_METRICS: MetricMeta[] = [
     formatDelta: (d) => `${d > 0 ? '+' : ''}${formatWeightDe(d)} kg`,
   },
   {
+    key: 'calories',
+    label: 'Gegessen (kcal)',
+    stroke: '#F59E0B',
+    fillId: 'grad-calories',
+    icon: Flame,
+    extract: (p) => p.caloriesKcal,
+    formatValue: (v) => `${Math.round(v).toLocaleString('de-DE')} kcal`,
+    formatDelta: (d) =>
+      `${d > 0 ? '+' : ''}${Math.round(d).toLocaleString('de-DE')} kcal`,
+  },
+  {
     key: 'hrv',
     label: 'HRV',
     stroke: '#FB923C',
@@ -110,6 +132,7 @@ const BIOFEEDBACK_METRICS: MetricMeta[] = [
 ];
 
 type StrengthMode = 'top_load' | 'e1rm' | 'volume';
+type VolumeScopeMode = 'workout' | 'week7' | 'month30';
 
 interface ChartSeriesPoint {
   label: string;
@@ -280,6 +303,16 @@ export function VerlaufScreen({
   const [exerciseProgress, setExerciseProgress] = useState<
     ExerciseProgressPoint[]
   >([]);
+  const [recentWorkouts, setRecentWorkouts] = useState<WorkoutVolumeOption[]>([]);
+  const [volumeScope, setVolumeScope] = useState<VolumeScopeMode>('week7');
+  const [selectedVolumeWorkoutId, setSelectedVolumeWorkoutId] = useState<
+    number | null
+  >(null);
+  const [muscleVolumeReport, setMuscleVolumeReport] =
+    useState<MuscleVolumeReport | null>(null);
+  const [highlightedMuscle, setHighlightedMuscle] = useState<string | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
 
   const selectedRange =
@@ -288,15 +321,21 @@ export function VerlaufScreen({
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const [trends, setups] = await Promise.all([
+      const [trends, setups, workouts] = await Promise.all([
         getDailyTrendPoints(selectedRange.limitDays),
         getLoggedExerciseSetups(),
+        getRecentWorkoutsForVolumeFilter(25),
       ]);
       setDailyPoints(trends);
       setLoggedSetups(setups);
+      setRecentWorkouts(workouts);
       setSelectedSetupId((prev) => {
         if (prev && setups.some((s) => s.setupId === prev)) return prev;
         return setups.length > 0 ? setups[0].setupId : null;
+      });
+      setSelectedVolumeWorkoutId((prev) => {
+        if (prev && workouts.some((w) => w.workoutId === prev)) return prev;
+        return workouts.length > 0 ? workouts[0].workoutId : null;
       });
     } finally {
       setLoading(false);
@@ -306,6 +345,45 @@ export function VerlaufScreen({
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadVolume = async () => {
+      if (volumeScope === 'workout') {
+        if (selectedVolumeWorkoutId === null) {
+          setMuscleVolumeReport({
+            totalHardSets: 0,
+            totalTonnageKg: 0,
+            sessionCount: 0,
+            items: [],
+          });
+          return;
+        }
+        const rep = await getMuscleGroupVolumeReport({
+          mode: 'workout',
+          workoutId: selectedVolumeWorkoutId,
+        });
+        if (!cancelled) {
+          setMuscleVolumeReport(rep);
+          setHighlightedMuscle(null);
+        }
+        return;
+      }
+
+      const rep = await getMuscleGroupVolumeReport({
+        mode: 'days',
+        days: volumeScope === 'week7' ? 7 : 30,
+      });
+      if (!cancelled) {
+        setMuscleVolumeReport(rep);
+        setHighlightedMuscle(null);
+      }
+    };
+    void loadVolume();
+    return () => {
+      cancelled = true;
+    };
+  }, [volumeScope, selectedVolumeWorkoutId]);
 
   useEffect(() => {
     if (selectedSetupId === null) {
@@ -466,7 +544,7 @@ export function VerlaufScreen({
               Noch keine Werte für {metricMeta.label}
             </p>
             <p className="mt-1 text-xs text-ink-secondary">
-              Trage Daten unter „Heute“ ein oder importiere deine Xiaomi-/Health-Connect-Daten.
+              Trage Daten unter „Heute“ ein oder importiere deine Health-Connect- oder CSV-Daten.
             </p>
             <div className="mt-3 flex items-center justify-center gap-2">
               <button
@@ -488,7 +566,179 @@ export function VerlaufScreen({
         )}
       </AppCard>
 
-      {/* ===== KARTE 2: KRAFTVERLAUF PRO ÜBUNG / SETUP ===== */}
+      {/* ===== KARTE 2: MUSKELGRUPPEN-VOLUMEN (HEATMAP + VERTEILUNG) ===== */}
+      <AppCard>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
+              <Layers size={17} aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="font-display text-base font-semibold text-white">
+                Muskelgruppen-Volumen
+              </h2>
+              <p className="text-xs text-ink-secondary">
+                Arbeitssätze &amp; Verteilung je Einheit oder Zeitraum
+              </p>
+            </div>
+          </div>
+          {muscleVolumeReport && muscleVolumeReport.totalHardSets > 0 && (
+            <div className="shrink-0 text-right font-mono tabular-nums">
+              <p className="text-sm font-bold text-white">
+                {muscleVolumeReport.totalHardSets} Sätze
+              </p>
+              <p className="text-[11px] text-ink-muted">
+                {formatIntegerDe(Math.round(muscleVolumeReport.totalTonnageKg))} kg
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Scope-Umschalter: Pro Einheit | Diese Woche (7 T.) | 30 Tage */}
+        <div
+          role="tablist"
+          aria-label="Volumen-Ansicht wählen"
+          className="mt-3 grid grid-cols-3 gap-1.5 rounded-[14px] bg-surface-elevated p-1"
+        >
+          {(
+            [
+              { id: 'workout', label: 'Pro Einheit' },
+              { id: 'week7', label: '7 Tage' },
+              { id: 'month30', label: '30 Tage' },
+            ] as const
+          ).map((tab) => {
+            const active = volumeScope === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setVolumeScope(tab.id)}
+                className={`min-h-[38px] rounded-[10px] text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-white text-black'
+                    : 'text-ink-secondary hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Einheiten-Dropdown bei „Pro Einheit“ */}
+        {volumeScope === 'workout' && recentWorkouts.length > 0 && (
+          <div className="mt-2.5">
+            <label htmlFor="verlauf-volume-workout-select" className="sr-only">
+              Trainingseinheit für Volumen-Auswertung wählen
+            </label>
+            <select
+              id="verlauf-volume-workout-select"
+              value={selectedVolumeWorkoutId ?? ''}
+              onChange={(e) =>
+                setSelectedVolumeWorkoutId(Number(e.target.value))
+              }
+              className="min-h-[var(--spacing-touch)] w-full rounded-[14px] border border-white/[0.08] bg-surface-elevated px-3.5 text-sm font-medium text-white focus:border-accent focus:outline-none"
+            >
+              {recentWorkouts.map((w) => (
+                <option key={w.workoutId} value={w.workoutId}>
+                  {formatIsoDateDe(w.workoutDate)} · {w.title} ({w.hardSets}{' '}
+                  {w.hardSets === 1 ? 'Satz' : 'Sätze'})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {muscleVolumeReport && muscleVolumeReport.items.length > 0 ? (
+          <div className="mt-3 flex flex-col gap-3">
+            {/* Anatomie-Heatmap Vorder- & Rückseite */}
+            <BodyVolumeHeatmap
+              items={muscleVolumeReport.items}
+              selectedMuscleName={highlightedMuscle}
+              onSelectMuscle={setHighlightedMuscle}
+            />
+
+            {/* Sortierte Volumen-Balken mit Muskel-Illustration & Anteil */}
+            <ul className="flex flex-col gap-2">
+              {muscleVolumeReport.items.map((item) => {
+                const isSelected = highlightedMuscle === item.muscleGroupName;
+                const isDimmed =
+                  highlightedMuscle !== null && !isSelected;
+                return (
+                  <li key={item.muscleGroupId}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setHighlightedMuscle(
+                          isSelected ? null : item.muscleGroupName
+                        )
+                      }
+                      className={`flex w-full items-center gap-3 rounded-[14px] border px-3 py-2.5 text-left transition-all ${
+                        isSelected
+                          ? 'border-accent/60 bg-accent-soft'
+                          : 'border-white/[0.06] bg-surface-elevated/70 hover:border-white/15'
+                      } ${isDimmed ? 'opacity-50' : ''}`}
+                    >
+                      <MuscleGroupIllustration
+                        muscleName={item.muscleGroupName}
+                        size="xs"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-sm font-semibold text-white">
+                            {item.muscleGroupName}
+                          </span>
+                          <span className="shrink-0 font-mono text-xs font-semibold text-white tabular-nums">
+                            {item.hardSets}{' '}
+                            {item.hardSets === 1 ? 'Satz' : 'Sätze'}{' '}
+                            <span className="text-ink-muted">
+                              ({item.sharePercent} %)
+                            </span>
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/[0.07]">
+                          <div
+                            className="h-full rounded-full bg-accent transition-all"
+                            style={{
+                              width: `${Math.max(6, item.sharePercent)}%`,
+                            }}
+                          />
+                        </div>
+                        <p className="mt-1 font-mono text-[11px] text-ink-muted tabular-nums">
+                          Tonnage:{' '}
+                          {formatIntegerDe(Math.round(item.tonnageKg))} kg
+                        </p>
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : (
+          <div className="mt-4 rounded-[16px] bg-surface-elevated/70 p-4 text-center">
+            <p className="text-sm font-medium text-white">
+              Keine Arbeitssätze in diesem Zeitraum
+            </p>
+            <p className="mt-1 text-xs text-ink-secondary">
+              Sobald du Sätze im Training loggst, leuchten hier die beanspruchten
+              Muskelgruppen nach Volumen auf.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenTraining}
+              className="mt-3 inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-accent px-4 text-xs font-semibold text-white"
+            >
+              <span>Zum Training</span>
+              <ArrowUpRight size={14} />
+            </button>
+          </div>
+        )}
+      </AppCard>
+
+      {/* ===== KARTE 3: KRAFTVERLAUF PRO ÜBUNG / SETUP ===== */}
       <AppCard>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs from 'sql.js';
-import { CURRENT_SCHEMA_VERSION, SCHEMA_V1_SQL } from '../db/schema';
+import { CURRENT_SCHEMA_VERSION, SCHEMA_LATEST_SQL } from '../db/schema';
 import { seedDatabaseIfEmpty } from '../db/seed';
 import { saveManualDailyPatchSync } from '../daily/dailyRepository';
 import {
@@ -31,7 +31,7 @@ async function runTests() {
   // 1. Gültige App-Datenbank exportieren und validieren
   const validDb = new SQL.Database();
   validDb.run('PRAGMA foreign_keys = ON;');
-  validDb.run(SCHEMA_V1_SQL);
+  validDb.run(SCHEMA_LATEST_SQL);
   validDb.run(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
   seedDatabaseIfEmpty(validDb);
   saveManualDailyPatchSync(
@@ -94,7 +94,7 @@ async function runTests() {
 
   // 5. Neuere, inkompatible Schema-Version ablehnen
   const futureDb = new SQL.Database();
-  futureDb.run(SCHEMA_V1_SQL);
+  futureDb.run(SCHEMA_LATEST_SQL);
   seedDatabaseIfEmpty(futureDb);
   futureDb.run('PRAGMA user_version = 99;');
   const futureBytes = futureDb.export();
@@ -109,7 +109,7 @@ async function runTests() {
 
   // 6. Fehlende app_settings-Zeile ablehnen
   const missingSettingsDb = new SQL.Database();
-  missingSettingsDb.run(SCHEMA_V1_SQL);
+  missingSettingsDb.run(SCHEMA_LATEST_SQL);
   missingSettingsDb.run(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
   const missingSettingsBytes = missingSettingsDb.export();
   missingSettingsDb.close();
