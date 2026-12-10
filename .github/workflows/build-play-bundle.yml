@@ -1,0 +1,97 @@
+name: Build Google Play Bundle (.aab)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-aab:
+    name: Eisen & Biofeedback (.aab für Play Store)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Web-Abhängigkeiten installieren
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Web-App bauen (dist/)
+        run: npm run build
+
+      - name: Gebaute Web-App in Android-Assets kopieren
+        run: |
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -r dist/* android/app/src/main/assets/web/
+
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Android SDK Lizenzen prüfen
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+
+      - name: Signier-Keystore vorbereiten
+        env:
+          PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
+          PLAY_KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
+          PLAY_KEY_ALIAS: ${{ secrets.PLAY_KEY_ALIAS }}
+          PLAY_KEY_PASSWORD: ${{ secrets.PLAY_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/upload-keystore.jks"
+          if [ -n "$PLAY_KEYSTORE_BASE64" ]; then
+            echo "$PLAY_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            echo "PLAY_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "PLAY_KEYSTORE_PASSWORD=$PLAY_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "PLAY_KEY_ALIAS=$PLAY_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "PLAY_KEY_PASSWORD=$PLAY_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Nutze gespeicherten Upload-Keystore aus GitHub Secrets."
+          else
+            # Fallback für den ersten Play-Store-Upload (Google Play App Signing übernimmt den permanenten Schlüssel)
+            EPHEMERAL_PASS="EisenPlayUpload2026!"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype JKS \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias eisen-upload \
+              -storepass "$EPHEMERAL_PASS" \
+              -keypass "$EPHEMERAL_PASS" \
+              -dname "CN=Marius Reiter, O=EisenBiofeedback, C=DE"
+            echo "PLAY_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "PLAY_KEYSTORE_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            echo "PLAY_KEY_ALIAS=eisen-upload" >> "$GITHUB_ENV"
+            echo "PLAY_KEY_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            echo "Temporären Upload-Keystore für Erst-Upload erzeugt."
+          fi
+
+      - name: Gradle 8.11.1 einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Signiertes Android App Bundle (.aab) bauen
+        working-directory: android
+        env:
+          PLAY_VERSION_CODE: ${{ github.run_number }}
+        run: gradle :app:bundleRelease --no-daemon
+
+      - name: AAB bereitstellen
+        run: cp android/app/build/outputs/bundle/release/app-release.aab Eisen-und-Biofeedback-PlayStore.aab
+
+      - name: Fertige .aab als Download-Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: Eisen-und-Biofeedback-PlayStore-AAB
+          path: Eisen-und-Biofeedback-PlayStore.aab
+          retention-days: 90

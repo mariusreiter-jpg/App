@@ -3,21 +3,44 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val playVersionCode = System.getenv("PLAY_VERSION_CODE")?.toIntOrNull() ?: 10
+val keystorePath = System.getenv("PLAY_KEYSTORE_PATH")
+val keystorePassword = System.getenv("PLAY_KEYSTORE_PASSWORD")
+val keyAliasEnv = System.getenv("PLAY_KEY_ALIAS")
+val keyPasswordEnv = System.getenv("PLAY_KEY_PASSWORD")
+
 android {
     namespace = "de.marius.tracker"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "de.marius.tracker"
+        applicationId = "de.mariusreiter.eisenbiofeedback"
         minSdk = 26 // Erforderlich für Health Connect SDK & java.time
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.0.0"
+        versionCode = playVersionCode
+        versionName = "1.0.$playVersionCode"
+    }
+
+    signingConfigs {
+        if (!keystorePath.isNullOrBlank() &&
+            !keystorePassword.isNullOrBlank() &&
+            !keyAliasEnv.isNullOrBlank() &&
+            !keyPasswordEnv.isNullOrBlank()
+        ) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
         }
     }
 
