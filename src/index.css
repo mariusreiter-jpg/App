@@ -1,0 +1,118 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/**
+ * Zentrales Clean-Dark-Designsystem (inspiriert von modernem Neo-Banking / C24 Dark).
+ * Tiefes OLED-Schwarz (#000000) + ruhige neutrale Charcoal-Karten (#1C1C1E)
+ * ohne harte Neon-Rahmen, reine weiße Typografie und klarer blauer Akzent (#2F80ED).
+ * 1:1 gespiegelt in android/.../ui/theme/Color.kt & Dimens.kt.
+ */
+@theme {
+  /* Neutrale OLED- & Charcoal-Flächen */
+  --color-oled: #000000;
+  --color-studio: #070709;
+  --color-surface: #1c1c1e;
+  --color-surface-elevated: #28282c;
+  --color-surface-pressed: #34343a;
+  --color-hairline: rgba(255, 255, 255, 0.065);
+  --color-divider: rgba(255, 255, 255, 0.07);
+
+  /* Klare Typografie-Kontraste */
+  --color-ink: #f5f5f7;
+  --color-ink-secondary: #a1a1aa;
+  --color-ink-muted: #71717a;
+  --color-ink-on-accent: #ffffff;
+
+  /* Ruhiger, moderner Akzent */
+  --color-accent: #2f80ed;
+  --color-accent-soft: rgba(47, 128, 237, 0.14);
+  --color-accent-border: rgba(47, 128, 237, 0.45);
+  --color-accent-secondary: #38bdf8;
+  --color-accent-tertiary: #fb923c;
+  --color-headline: #ffffff;
+
+  /* Semantische Score-Skala 1–5 (1 Rot -> 5 Smaragdgrün, bei Hunger & Stress invertiert) */
+  --color-score-1: #ef4444;
+  --color-score-2: #f97316;
+  --color-score-3: #eab308;
+  --color-score-4: #84cc16;
+  --color-score-5: #22c55e;
+
+  /* Quellen-Icons (SPEC 3.9) */
+  --color-source-manual: #2f80ed;
+  --color-source-hc: #38bdf8;
+  --color-source-xiaomi: #fb923c;
+
+  /* Typografie – 2+1 System (Outfit + DM Sans + IBM Plex Mono) */
+  --font-display: "Outfit", "DM Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  /* Weiche, großzügige Radien */
+  --radius-sm: 10px;
+  --radius-control: 14px;
+  --radius-card: 22px;
+  --radius-sheet: 28px;
+
+  /* Subtile physische Elevation statt Neon-Glow */
+  --shadow-accent-cta: 0 8px 22px rgba(47, 128, 237, 0.28);
+  --shadow-accent-ring: 0 0 0 1px rgba(47, 128, 237, 0.35);
+  --shadow-dock: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
+
+  /* Touch-Ziele & Abstände (Mindestmaß 48 px) */
+  --spacing-touch: 48px;
+  --spacing-touch-lg: 54px;
+  --spacing-bottom-nav: 64px;
+  --spacing-screen-x: 16px;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--color-oled);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Subtile geriffelte dunkle Hero-Textur wie in der Referenz (C24 Home) */
+.hero-fluted-backdrop {
+  background-color: #0b0b0d;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.04) 0%,
+      rgba(0, 0, 0, 0.25) 55%,
+      #000000 100%
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.032) 0px,
+      rgba(255, 255, 255, 0.032) 3px,
+      rgba(0, 0, 0, 0.28) 3px,
+      rgba(0, 0, 0, 0.28) 10px
+    );
+}
+
+/* Dezente Scrollbar für ruhiges Gesamtbild */
+.clean-scroll {
+  scrollbar-width: none;
+}
+.clean-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

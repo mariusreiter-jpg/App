@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import initSqlJs from 'sql.js';
+import { SCHEMA_V1_SQL } from '../db/schema';
+import { seedDatabaseIfEmpty } from '../db/seed';
+import {
+  applyAutomaticFieldUpdatesSync,
+  readDailyLogSync,
+  saveManualDailyPatchSync,
+} from '../daily/dailyRepository';
+import {
+  isXiaomiFitnessCsvName,
+  parseCsvLine,
+  parseXiaomiCsvText,
+} from './xiaomiCsvParser';
+import {
+  buildXiaomiImportPreviewSync,
+  commitXiaomiImportSync,
+  listImportBatchesSync,
+} from './xiaomiImportRepository';
+
+const SAMPLE_CSV_PATH =
+  'public/assets/aistudio/BEISPIEL_hlth_center_fitness_data_3624cef3.csv';
+
+async function runTests() {
+  // 1. Dateinamen-Erkennung über Endung
+  assert.equal(
+    isXiaomiFitnessCsvName('20261210_123456_MiFitness_hlth_center_fitness_data.csv'),
+    true
+  );
+  assert.equal(
+    isXiaomiFitnessCsvName('BEISPIEL_hlth_center_fitness_data_3624cef3.csv'),
+    true
+  );
+  assert.equal(
+    isXiaomiFitnessCsvName('20261210_123456_MiFitness_hlth_center_sport_record.csv'),
+    false
+  );
+
+  // 2. Quote-Handling im CSV-Parser (kein split(","))
+  const parsedCols = parseCsvLine(
+    '1000000001,SID_1,resting_heart_rate,1738368000,"{""bpm"":60,""date_time"":1738368000}",1738435344'
+  );
+  assert.equal(parsedCols.length, 6);
+  assert.equal(parsedCols[2], 'resting_heart_rate');
+  assert.equal(parsedCols[4], '{"bpm":60,"date_time":1738368000}');
+
+  // 3. Echte pseudonymisierte Beispieldatei aus Anhang C parsen
+  const sampleText = fs.readFileSync(SAMPLE_CSV_PATH, 'utf8');
+  const dataset = parseXiaomiCsvText(
+    sampleText,
+    'BEISPIEL_hlth_center_fitness_data.csv'
+  );
+
+  assert.equal(dataset.rowsTotal, 15, '15 Datenzeilen erwartet');
+  assert.equal(dataset.rowsIgnoredOtherKeys, 7, '7 Nicht-Sleep/RHR-Zeilen ignoriert');
+  assert.equal(dataset.nightsFound, 5, '5 Nächte erwartet');
+  assert.equal(dataset.nightsWithHrv, 4, '4 Nächte mit avg_hrv (1 ältere Nacht ohne HRV)');
+  assert.equal(dataset.restingHrDaysFound, 3, '3 Ruhepuls-Tage erwartet');
+  assert.equal(dataset.rowsRejected, 0, 'Keine verworfenen Zeilen in Beispieldatei');
+
+  // Prüfe, dass `duration` (374) verwendet wurde und NICHT `sleep_duration` (787)
+  const dayJan31 = dataset.days.find((d) => d.logDate === '2025-01-31');
+  assert.ok(dayJan31?.sleep, 'Nacht vom 31.01.2025 muss existieren');
+  assert.equal(dayJan31.sleep.durationMinutes, 374);
+  assert.equal(dayJan31.sleep.avgHrvMs, 48);
+  assert.equal(dayJan31.sleep.bedtimeHhMm, '22:54');
+  assert.equal(dayJan31.sleep.waketimeHhMm, '05:24');
+
+  // Prüfe ältere Nacht ohne avg_hrv (09.04.2023)
+  const oldNight = dataset.days.find((d) => d.logDate === '2023-04-09');
+  assert.ok(oldNight?.sleep, 'Ältere Nacht vom 09.04.2023 muss existieren');
+  assert.equal(oldNight.sleep.durationMinutes, 484);
+  assert.equal(oldNight.sleep.avgHrvMs, null);
+
+  // Prüfe Ruhepuls UTC-Datum (1738368000 = 2025-02-01 00:00 UTC)
+  const feb01 = dataset.days.find((d) => d.logDate === '2025-02-01');
+  assert.equal(feb01?.restingHr?.bpm, 60);
+  assert.equal(feb01?.sleep?.avgHrvMs, 54);
+  assert.equal(feb01?.sleep?.durationMinutes, 434);
+
+  // 4. Randfälle: Nickerchen (Hauptschlaf = längste duration), is_uncomplete=true, HRV außerhalb 5..250 ms
+  const edgeCsv = [
+    'Uid,Sid,Key,Time,Value,UpdateTime',
+    // Kurzes Nickerchen (45 min, HRV 99) am selben Tag wie Hauptschlaf (420 min, HRV 52)
+    '1,S,sleep,1738400000,"{""bedtime"":1738390000,""wake_up_time"":1738400000,""duration"":45,""avg_hrv"":99,""timezone"":4}",1738400100',
+    '1,S,sleep,1738389900,"{""bedtime"":1738359840,""wake_up_time"":1738389900,""duration"":420,""avg_hrv"":52,""timezone"":4}",1738393562',
+    // Unvollständige Nacht -> muss verworfen werden
+    '1,S,sleep,1738475220,"{""bedtime"":1738449660,""wake_up_time"":1738475220,""duration"":300,""avg_hrv"":40,""is_uncomplete"":true,""timezone"":4}",1738478883',
+    // Unplausible HRV (290 ms) -> Schlaf ok, HRV = null
+    '1,S,sleep,1738563480,"{""bedtime"":1738538520,""wake_up_time"":1738563480,""duration"":410,""avg_hrv"":290,""timezone"":4}",1738567143',
+  ].join('\n');
+  const edgeParsed = parseXiaomiCsvText(edgeCsv, 'edge_hlth_center_fitness_data.csv');
+  assert.equal(edgeParsed.napsSkipped, 1, 'Kürzeres Nickerchen muss übersprungen werden');
+  assert.equal(edgeParsed.incompleteNights, 1, 'is_uncomplete=true muss verworfen werden');
+  assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-01')?.sleep?.durationMinutes, 420);
+  assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-01')?.sleep?.avgHrvMs, 52);
+  assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-02'), undefined);
+  assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-03')?.sleep?.avgHrvMs, null);
+
+  // 5. SQLite-Integration: Vorschau, Quellen-Vorrang (Manuell + HC geschützt), Commit & Duplikatschutz
+  const wasmBuf = fs.readFileSync('public/sql-wasm.wasm');
+  const SQL = await initSqlJs({
+    wasmBinary: wasmBuf.buffer.slice(
+      wasmBuf.byteOffset,
+      wasmBuf.byteOffset + wasmBuf.byteLength
+    ),
+  });
+  const db = new SQL.Database();
+  db.run('PRAGMA foreign_keys = ON;');
+  db.run(SCHEMA_V1_SQL);
+  seedDatabaseIfEmpty(db);
+
+  // Manueller HRV-Wert am 01.02.2025 + Health-Connect-Ruhepuls am 02.02.2025 vorbereiten
+  saveManualDailyPatchSync(db, '2025-02-01', { hrvMs: 77 });
+  applyAutomaticFieldUpdatesSync(db, '2025-02-02', 'health_connect', {
+    resting_hr_bpm: 53,
+  });
+
+  const preview1 = buildXiaomiImportPreviewSync(db, dataset);
+  assert.equal(preview1.daysNew, 3, '3 komplett neue Tage (2023-04-09, 2025-01-31, 2025-02-03)');
+  assert.equal(preview1.daysUpdated, 2, '2 aktualisierte Tage (2025-02-01, 2025-02-02)');
+  assert.equal(preview1.daysSkipped, 0);
+  assert.equal(preview1.protectedManualFieldCount, 1, 'Manuelle HRV geschützt');
+  assert.equal(preview1.protectedHcFieldCount, 1, 'HC-Ruhepuls hat Vorrang vor CSV');
+
+  const commit1 = commitXiaomiImportSync(db, dataset, '2026-12-10T10:30:00');
+  assert.equal(commit1.hrvSamplesInserted, 4);
+
+  // Verifiziere, dass manuelle HRV (77) & HC-Ruhepuls (53) NICHT überschrieben wurden
+  const afterFeb01 = readDailyLogSync(db, '2025-02-01');
+  assert.equal(afterFeb01.hrvMs, 77);
+  assert.equal(afterFeb01.fieldSources.hrv_ms, 'manual');
+  assert.equal(afterFeb01.restingHrBpm, 60);
+  assert.equal(afterFeb01.fieldSources.resting_hr_bpm, 'xiaomi_csv');
+
+  const afterFeb02 = readDailyLogSync(db, '2025-02-02');
+  assert.equal(afterFeb02.restingHrBpm, 53);
+  assert.equal(afterFeb02.fieldSources.resting_hr_bpm, 'health_connect');
+  assert.equal(afterFeb02.hrvMs, 44);
+  assert.equal(afterFeb02.fieldSources.hrv_ms, 'xiaomi_csv');
+
+  // 6. Zweiter Import derselben Datei -> 100 % Duplikatschutz!
+  const preview2 = buildXiaomiImportPreviewSync(db, dataset);
+  assert.equal(preview2.daysNew, 0);
+  assert.equal(preview2.daysUpdated, 0);
+  assert.equal(preview2.daysSkipped, 5, 'Alle 5 Tage beim Re-Import übersprungen');
+
+  const batches = listImportBatchesSync(db);
+  assert.equal(batches.length, 1);
+  const fkViolations = db.exec('PRAGMA foreign_key_check;');
+  assert.equal(fkViolations.length, 0);
+
+  console.log(
+    JSON.stringify({
+      passed: true,
+      summary: preview1.summaryLine,
+      days: dataset.days.map((d) => ({
+        date: d.logDate,
+        sleepMin: d.sleep?.durationMinutes ?? null,
+        bed: d.sleep?.bedtimeHhMm ?? null,
+        wake: d.sleep?.waketimeHhMm ?? null,
+        hrv: d.sleep?.avgHrvMs ?? null,
+        rhr: d.restingHr?.bpm ?? null,
+      })),
+    })
+  );
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

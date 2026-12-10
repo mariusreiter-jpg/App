@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Export-Dateien (.xlsx / .csv) werden lokal im App-Cache erzeugt und per FileProvider geteilt -->
+    <cache-path name="exports" path="exports/" />
+    <!-- SQLite-Backups (.db) werden lokal im App-Cache bereitgestellt und per FileProvider geteilt -->
+    <cache-path name="backups" path="backups/" />
+</paths>

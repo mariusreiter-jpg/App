@@ -1,0 +1,60 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    name: Eisen & Biofeedback (.apk)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Web-Abhängigkeiten installieren
+        run: npm install --no-audit --no-fund
+
+      - name: Web-App bauen (dist/)
+        run: npm run build
+
+      - name: Gebaute Web-App in Android-Assets kopieren
+        run: |
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -r dist/* android/app/src/main/assets/web/
+
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Android SDK einrichten
+        uses: android-actions/setup-android@v3
+
+      - name: Gradle 8.11.1 einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Android APK kompilieren
+        working-directory: android
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: APK bereitstellen
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Eisen-und-Biofeedback.apk
+
+      - name: Fertige APK als Download-Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: Eisen-und-Biofeedback-APK
+          path: Eisen-und-Biofeedback.apk
+          retention-days: 90

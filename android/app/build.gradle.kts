@@ -1,0 +1,44 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "de.marius.tracker"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "de.marius.tracker"
+        minSdk = 26 // Erforderlich für Health Connect SDK & java.time
+        targetSdk = 35
+        versionCode = 10
+        versionName = "1.0.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.webkit:webkit:1.12.1")
+
+    // Health Connect direkt (SPEC 3.7 – nur Leserechte, 100 % lokal)
+    implementation("androidx.health.connect:connect-client:1.1.0")
+
+    // Coroutines
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}

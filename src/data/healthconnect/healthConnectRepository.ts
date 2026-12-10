@@ -1,0 +1,545 @@
+import type { Database } from 'sql.js';
+import {
+  getLocalSqliteDb,
+  persistLocalSqliteDb,
+} from '../db/sqliteDatabase';
+import {
+  applyAutomaticFieldUpdatesSync,
+  type AutomaticDailyFieldsPatch,
+} from '../daily/dailyRepository';
+import {
+  parseFieldSourcesJson,
+  serializeFieldSourcesJson,
+} from '../daily/types';
+import {
+  getLocalNowIso,
+  getLocalTodayIso,
+} from '../workout/workoutRepository';
+import { shiftIsoDate } from '../daily/weekAggregator';
+import {
+  aggregateHealthConnectRecords,
+  DEFAULT_CARDIO_EXERCISE_TYPES,
+  HEALTH_CONNECT_PERMISSIONS,
+  parseCardioExerciseTypesJson,
+  recomputeCardioMinutesForSessions,
+  type HealthConnectAvailability,
+  type HealthConnectExerciseTypeCode,
+  type HealthConnectPermissionKey,
+  type HealthConnectSyncStatusCode,
+  type RawHealthConnectPayload,
+} from './healthConnectTypes';
+
+export interface HealthConnectSyncResult {
+  batchId: number;
+  syncedAtIso: string;
+  daysTouched: number;
+  fieldsApplied: number;
+  protectedManualFields: number;
+  exerciseSessionsStored: number;
+  recordsTotal: number;
+  recordsRejected: number;
+  sleepNapsIgnored: number;
+  dateFrom: string | null;
+  dateTo: string | null;
+}
+
+export interface HealthConnectStatusSnapshot {
+  availability: HealthConnectAvailability;
+  statusCode: HealthConnectSyncStatusCode;
+  grantedPermissions: HealthConnectPermissionKey[];
+  missingCorePermissions: HealthConnectPermissionKey[];
+  missingOptionalPermissions: HealthConnectPermissionKey[];
+  lastSyncedAtIso: string | null;
+  lastSyncSummaryNote: string | null;
+  isBrowserPreview: boolean;
+}
+
+interface AndroidHealthConnectBridge {
+  getSdkStatus?: () => string;
+  getGrantedPermissionsJson?: () => string;
+  requestPermissions?: () => void;
+  syncNowJson?: () => string;
+  openMiFitness?: () => boolean;
+}
+
+function getAndroidBridge(): AndroidHealthConnectBridge | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    AndroidHealthConnect?: AndroidHealthConnectBridge;
+  };
+  return w.AndroidHealthConnect ?? null;
+}
+
+function getLastInsertId(db: Database): number {
+  const res = db.exec('SELECT last_insert_rowid()');
+  return Number(res[0]?.values[0]?.[0] ?? 0);
+}
+
+/** ===== CARDIO-TYPEN IN APP_SETTINGS (SPEC 3.7) ===== */
+
+export function readCardioExerciseTypesSync(
+  db: Database
+): HealthConnectExerciseTypeCode[] {
+  const res = db.exec(
+    'SELECT cardio_exercise_types_json FROM app_settings WHERE id = 1 LIMIT 1'
+  );
+  const raw = res[0]?.values[0]?.[0];
+  return parseCardioExerciseTypesJson(
+    raw !== null && raw !== undefined ? String(raw) : null
+  );
+}
+
+export async function getCardioExerciseTypes(): Promise<
+  HealthConnectExerciseTypeCode[]
+> {
+  const db = await getLocalSqliteDb();
+  return readCardioExerciseTypesSync(db);
+}
+
+/**
+ * Speichert die angehakten Cardio-Trainingstypen in `app_settings.cardio_exercise_types_json`
+ * und berechnet `cardio_minutes` für alle bereits per Health Connect synchronisierten Tage
+ * anhand ihrer gespeicherten Einzel-Sessions neu – manuelle Cardio-Werte bleiben unberührt!
+ */
+export function saveCardioExerciseTypesSync(
+  db: Database,
+  selectedTypes: ReadonlyArray<HealthConnectExerciseTypeCode>
+): { selected: HealthConnectExerciseTypeCode[]; recalculatedDays: number } {
+  const unique = Array.from(new Set(selectedTypes));
+  const enabledSet = new Set<string>(unique);
+
+  db.run('UPDATE app_settings SET cardio_exercise_types_json = ? WHERE id = 1', [
+    JSON.stringify(unique),
+  ]);
+
+  const rowsRes = db.exec(
+    'SELECT log_date, field_sources_json FROM daily_logs WHERE field_sources_json IS NOT NULL'
+  );
+
+  let recalculatedDays = 0;
+
+  for (const row of rowsRes[0]?.values ?? []) {
+    const logDate = String(row[0]);
+    const parsed = parseFieldSourcesJson(String(row[1]));
+    if (parsed.hcExerciseSessions.length === 0) continue;
+
+    const { updatedSessions, cardioMinutes } =
+      recomputeCardioMinutesForSessions(parsed.hcExerciseSessions, enabledSet);
+
+    const nextSources = { ...parsed.sources };
+    const nextAutoCache = { ...parsed.autoCache };
+
+    if (cardioMinutes !== null) {
+      nextAutoCache.cardio_minutes = {
+        source: 'health_connect',
+        value: cardioMinutes,
+        updatedAt: nextAutoCache.cardio_minutes?.updatedAt ?? getLocalNowIso(),
+      };
+    } else if (nextAutoCache.cardio_minutes?.source === 'health_connect') {
+      delete nextAutoCache.cardio_minutes;
+    }
+
+    const isManualCardio = nextSources.cardio_minutes === 'manual';
+    if (!isManualCardio) {
+      if (cardioMinutes !== null) {
+        nextSources.cardio_minutes = 'health_connect';
+      } else if (nextSources.cardio_minutes === 'health_connect') {
+        delete nextSources.cardio_minutes;
+      }
+
+      db.run(
+        'UPDATE daily_logs SET cardio_minutes = ?, field_sources_json = ? WHERE log_date = ?',
+        [
+          cardioMinutes,
+          serializeFieldSourcesJson(nextSources, nextAutoCache, updatedSessions),
+          logDate,
+        ]
+      );
+      recalculatedDays += 1;
+    } else {
+      // Manuelle Cardio-Minuten NIE überschreiben – nur Session-Marker & Auto-Cache aktualisieren
+      db.run(
+        'UPDATE daily_logs SET field_sources_json = ? WHERE log_date = ?',
+        [
+          serializeFieldSourcesJson(nextSources, nextAutoCache, updatedSessions),
+          logDate,
+        ]
+      );
+    }
+  }
+
+  return { selected: unique, recalculatedDays };
+}
+
+export async function saveCardioExerciseTypes(
+  selectedTypes: ReadonlyArray<HealthConnectExerciseTypeCode>
+): Promise<{ selected: HealthConnectExerciseTypeCode[]; recalculatedDays: number }> {
+  const db = await getLocalSqliteDb();
+  const result = saveCardioExerciseTypesSync(db, selectedTypes);
+  await persistLocalSqliteDb();
+  return result;
+}
+
+/** ===== HEALTH CONNECT SYNC (BEREICH C -> BEREICH B) ===== */
+
+/**
+ * Aggregiert rohe Health-Connect-Records gemäß SPEC 3.7 und schreibt sie transaktional
+ * über die definierte Service-Schicht `applyAutomaticFieldUpdatesSync` in `daily_logs`
+ * sowie als Protokolleintrag in `import_batches` (`source = 'health_connect'`).
+ * Manuelle Werte werden garantiert NIEMALS überschrieben.
+ */
+export function syncHealthConnectPayloadSync(
+  db: Database,
+  payload: RawHealthConnectPayload,
+  label: string = 'Health Connect Sync'
+): HealthConnectSyncResult {
+  const syncedAtIso = payload.syncedAtIso ?? getLocalNowIso();
+  const enabledCardioTypes = new Set<string>(readCardioExerciseTypesSync(db));
+  const aggregated = aggregateHealthConnectRecords(payload, enabledCardioTypes);
+
+  let daysTouched = 0;
+  let fieldsApplied = 0;
+  let protectedManualFields = 0;
+  let exerciseSessionsStored = 0;
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    for (const day of aggregated.days) {
+      const patch: AutomaticDailyFieldsPatch = {};
+      if (day.steps !== null) patch.steps = day.steps;
+      if (day.cardioMinutes !== null) patch.cardio_minutes = day.cardioMinutes;
+      if (day.sleepDurationMinutes !== null) {
+        patch.sleep_duration_minutes = day.sleepDurationMinutes;
+      }
+      if (day.bedtime !== null) patch.bedtime = day.bedtime;
+      if (day.waketime !== null) patch.waketime = day.waketime;
+      if (day.restingHrBpm !== null) patch.resting_hr_bpm = day.restingHrBpm;
+      if (day.hrvMs !== null) patch.hrv_ms = day.hrvMs;
+
+      const updateRes = applyAutomaticFieldUpdatesSync(
+        db,
+        day.logDate,
+        'health_connect',
+        patch,
+        syncedAtIso,
+        day.exerciseSessions.length > 0 ? day.exerciseSessions : undefined
+      );
+
+      daysTouched += 1;
+      fieldsApplied += updateRes.appliedFields.length;
+      protectedManualFields += updateRes.skippedManualFields.length;
+      exerciseSessionsStored += day.exerciseSessions.length;
+    }
+
+    const dateFrom =
+      aggregated.days.length > 0 ? aggregated.days[0].logDate : null;
+    const dateTo =
+      aggregated.days.length > 0
+        ? aggregated.days[aggregated.days.length - 1].logDate
+        : null;
+
+    const summaryNote = `${daysTouched} Tage synchronisiert · ${fieldsApplied} Felder aktualisiert · ${exerciseSessionsStored} Band-Trainings${
+      protectedManualFields > 0
+        ? ` · ${protectedManualFields} manuelle Felder geschützt`
+        : ''
+    }`;
+
+    const reportJson = JSON.stringify({
+      summaryNote,
+      daysTouched,
+      fieldsApplied,
+      protectedManualFields,
+      exerciseSessionsStored,
+      sleepNapsIgnored: aggregated.sleepNapsIgnored,
+    });
+
+    db.run(
+      `INSERT INTO import_batches (
+        source, file_name, imported_at, date_from, date_to,
+        rows_total, rows_used, rows_rejected, report_json
+      ) VALUES ('health_connect', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        label,
+        syncedAtIso,
+        dateFrom,
+        dateTo,
+        aggregated.recordsTotal,
+        aggregated.recordsTotal - aggregated.recordsRejected,
+        aggregated.recordsRejected,
+        reportJson,
+      ]
+    );
+    const batchId = getLastInsertId(db);
+
+    db.run('COMMIT');
+
+    return {
+      batchId,
+      syncedAtIso,
+      daysTouched,
+      fieldsApplied,
+      protectedManualFields,
+      exerciseSessionsStored,
+      recordsTotal: aggregated.recordsTotal,
+      recordsRejected: aggregated.recordsRejected,
+      sleepNapsIgnored: aggregated.sleepNapsIgnored,
+      dateFrom,
+      dateTo,
+    };
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
+export async function syncHealthConnectPayload(
+  payload: RawHealthConnectPayload,
+  label: string = 'Health Connect Sync'
+): Promise<HealthConnectSyncResult> {
+  const db = await getLocalSqliteDb();
+  const result = syncHealthConnectPayloadSync(db, payload, label);
+  await persistLocalSqliteDb();
+  return result;
+}
+
+/** ===== STATUS-ABFRAGE (OHNE PLAY-DIENSTE IM BROWSER EHRLICH ANGEZEIGT) ===== */
+
+export function readLastHealthConnectSyncSync(db: Database): {
+  lastSyncedAtIso: string | null;
+  lastSyncSummaryNote: string | null;
+} {
+  const batchRes = db.exec(
+    `SELECT imported_at, report_json
+     FROM import_batches
+     WHERE source = 'health_connect'
+     ORDER BY id DESC
+     LIMIT 1`
+  );
+  const row = batchRes[0]?.values[0];
+  if (row) {
+    let summaryNote: string | null = null;
+    if (row[1]) {
+      try {
+        const parsed = JSON.parse(String(row[1])) as Record<string, unknown>;
+        if (typeof parsed.summaryNote === 'string') {
+          summaryNote = parsed.summaryNote;
+        }
+      } catch {
+        summaryNote = null;
+      }
+    }
+    return {
+      lastSyncedAtIso: row[0] ? String(row[0]) : null,
+      lastSyncSummaryNote: summaryNote,
+    };
+  }
+
+  const logRes = db.exec(
+    `SELECT hc_last_synced_at FROM daily_logs
+     WHERE hc_last_synced_at IS NOT NULL
+     ORDER BY hc_last_synced_at DESC
+     LIMIT 1`
+  );
+  const ts = logRes[0]?.values[0]?.[0];
+  return {
+    lastSyncedAtIso: ts ? String(ts) : null,
+    lastSyncSummaryNote: null,
+  };
+}
+
+export async function getHealthConnectStatusSnapshot(): Promise<HealthConnectStatusSnapshot> {
+  const db = await getLocalSqliteDb();
+  const lastSync = readLastHealthConnectSyncSync(db);
+  const bridge = getAndroidBridge();
+
+  const coreKeys = HEALTH_CONNECT_PERMISSIONS.filter((p) => !p.optional).map(
+    (p) => p.key
+  );
+  const optKeys = HEALTH_CONNECT_PERMISSIONS.filter((p) => p.optional).map(
+    (p) => p.key
+  );
+
+  if (!bridge) {
+    return {
+      availability: 'browser_no_play_services',
+      statusCode: 'hc_missing',
+      grantedPermissions: [],
+      missingCorePermissions: coreKeys,
+      missingOptionalPermissions: optKeys,
+      lastSyncedAtIso: lastSync.lastSyncedAtIso,
+      lastSyncSummaryNote: lastSync.lastSyncSummaryNote,
+      isBrowserPreview: true,
+    };
+  }
+
+  const rawSdk = bridge.getSdkStatus?.() ?? 'unavailable';
+  const availability: HealthConnectAvailability =
+    rawSdk === 'available'
+      ? 'available'
+      : rawSdk === 'update_required'
+        ? 'update_required'
+        : 'unavailable';
+
+  let grantedPermissions: HealthConnectPermissionKey[] = [];
+  try {
+    const parsed = JSON.parse(bridge.getGrantedPermissionsJson?.() ?? '[]');
+    if (Array.isArray(parsed)) {
+      grantedPermissions = parsed.filter(
+        (k): k is HealthConnectPermissionKey => typeof k === 'string'
+      );
+    }
+  } catch {
+    grantedPermissions = [];
+  }
+
+  const grantedSet = new Set(grantedPermissions);
+  const missingCorePermissions = coreKeys.filter((k) => !grantedSet.has(k));
+  const missingOptionalPermissions = optKeys.filter((k) => !grantedSet.has(k));
+
+  const statusCode: HealthConnectSyncStatusCode =
+    availability === 'unavailable'
+      ? 'hc_missing'
+      : availability === 'update_required'
+        ? 'hc_update_required'
+        : missingCorePermissions.length > 0
+          ? 'permissions_missing'
+          : 'ready';
+
+  return {
+    availability,
+    statusCode,
+    grantedPermissions,
+    missingCorePermissions,
+    missingOptionalPermissions,
+    lastSyncedAtIso: lastSync.lastSyncedAtIso,
+    lastSyncSummaryNote: lastSync.lastSyncSummaryNote,
+    isBrowserPreview: false,
+  };
+}
+
+/**
+ * Vordergrund-Sync beim App-Start (SPEC 3.7: kein Hintergrund-Sync in v1).
+ * Läuft nur automatisch, wenn Health Connect auf dem Android-Gerät bereit ist
+ * und die Basis-Berechtigungen erteilt wurden.
+ */
+export async function runStartupHealthConnectSyncIfReady(): Promise<HealthConnectSyncResult | null> {
+  const bridge = getAndroidBridge();
+  if (!bridge || !bridge.syncNowJson) return null;
+
+  const status = await getHealthConnectStatusSnapshot();
+  if (status.statusCode !== 'ready') return null;
+
+  try {
+    const rawJson = bridge.syncNowJson();
+    if (!rawJson) return null;
+    const payload = JSON.parse(rawJson) as RawHealthConnectPayload;
+    return await syncHealthConnectPayload(payload, 'Health Connect (App-Start)');
+  } catch {
+    return null;
+  }
+}
+
+export function triggerOpenMiFitnessApp(): boolean {
+  const bridge = getAndroidBridge();
+  if (bridge?.openMiFitness) {
+    return bridge.openMiFitness();
+  }
+  return false;
+}
+
+/**
+ * Nur für die lokale Browser-Vorschau (da der Browser-Emulator keine Google-Play-Dienste
+ * bzw. kein Health Connect besitzt): erzeugt ein realistisches Mi-Fitness/Band-11-Paket
+ * für heute und gestern, damit Cardio-Filter, Einzel-Trainings in der Tagesansicht
+ * und der Schutz manueller Werte direkt vor der Handy-Installation geprüft werden können.
+ */
+export function buildBrowserPreviewHcTestPayload(
+  todayIso: string = getLocalTodayIso()
+): RawHealthConnectPayload {
+  const yesterdayIso = shiftIsoDate(todayIso, -1);
+  const twoDaysAgoIso = shiftIsoDate(todayIso, -2);
+
+  return {
+    syncedAtIso: getLocalNowIso(),
+    timeZone: 'Europe/Berlin',
+    steps: [
+      {
+        startTimeIso: `${yesterdayIso}T07:00:00+01:00`,
+        endTimeIso: `${yesterdayIso}T12:30:00+01:00`,
+        count: 6420,
+      },
+      {
+        startTimeIso: `${yesterdayIso}T12:30:00+01:00`,
+        endTimeIso: `${yesterdayIso}T21:15:00+01:00`,
+        count: 7890,
+      },
+      {
+        startTimeIso: `${todayIso}T06:45:00+01:00`,
+        endTimeIso: `${todayIso}T15:30:00+01:00`,
+        count: 11240,
+      },
+    ],
+    sleepSessions: [
+      {
+        id: `hc-sleep-${yesterdayIso}`,
+        startTimeIso: `${twoDaysAgoIso}T22:50:00+01:00`,
+        endTimeIso: `${yesterdayIso}T06:42:00+01:00`,
+      },
+      {
+        id: `hc-sleep-${todayIso}-main`,
+        startTimeIso: `${yesterdayIso}T23:05:00+01:00`,
+        endTimeIso: `${todayIso}T06:51:00+01:00`,
+      },
+      {
+        // Kurzes Nickerchen am selben Tag -> muss ignoriert werden (Hauptschlaf gewinnt)
+        id: `hc-sleep-${todayIso}-nap`,
+        startTimeIso: `${todayIso}T13:15:00+01:00`,
+        endTimeIso: `${todayIso}T13:45:00+01:00`,
+      },
+    ],
+    exerciseSessions: [
+      {
+        id: `hc-ex-${yesterdayIso}-bike`,
+        exerciseType: 'BIKING_STATIONARY',
+        title: 'Ergometer Zone 2',
+        startTimeIso: `${yesterdayIso}T18:10:00+01:00`,
+        endTimeIso: `${yesterdayIso}T18:40:00+01:00`,
+        sourceApp: 'Mi Fitness',
+      },
+      {
+        id: `hc-ex-${todayIso}-elliptical`,
+        exerciseType: 'ELLIPTICAL',
+        title: 'Crosstrainer nüchtern',
+        startTimeIso: `${todayIso}T07:15:00+01:00`,
+        endTimeIso: `${todayIso}T07:40:00+01:00`,
+        sourceApp: 'Mi Fitness',
+      },
+      {
+        id: `hc-ex-${todayIso}-strength`,
+        exerciseType: 'STRENGTH_TRAINING',
+        title: 'Krafttraining (Band)',
+        startTimeIso: `${todayIso}T16:30:00+01:00`,
+        endTimeIso: `${todayIso}T17:35:00+01:00`,
+        sourceApp: 'Mi Fitness',
+      },
+    ],
+    restingHeartRates: [
+      {
+        timeIso: `${yesterdayIso}T06:45:00+01:00`,
+        beatsPerMinute: 56,
+      },
+      {
+        timeIso: `${todayIso}T06:55:00+01:00`,
+        beatsPerMinute: 54,
+      },
+    ],
+    hrvRecords: [
+      {
+        timeIso: `${todayIso}T06:30:00+01:00`,
+        heartRateVariabilityMillis: 52.4,
+      },
+    ],
+  };
+}
+
+export { DEFAULT_CARDIO_EXERCISE_TYPES };
