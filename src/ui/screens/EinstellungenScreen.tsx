@@ -21,6 +21,7 @@ import { formatDecimalDe, formatIsoDateDe } from '../format/deFormat';
 import { ExportSettingsSection } from './settings/ExportSettingsSection';
 import { CardioTypesSettingsSection } from './settings/CardioTypesSettingsSection';
 import { BackupSettingsSection } from './settings/BackupSettingsSection';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 
 interface EinstellungenScreenProps {
   settings: CatalogSettings;
@@ -101,6 +102,9 @@ export function EinstellungenScreen({
             <p className="mt-1 text-xs text-ink-secondary">{error}</p>
           </AppCard>
         )}
+
+        {/* ===== Offline-PWA Installation (blendet sich im Standalone-Modus automatisch aus) ===== */}
+        <PWAInstallButton variant="card" />
 
         {/* ===== Schritt 9 (SPEC 3.11): Lokales SQLite-Backup (Export & validiertes Einspielen) ===== */}
         <BackupSettingsSection

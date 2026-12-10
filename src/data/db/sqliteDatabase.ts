@@ -179,7 +179,7 @@ export async function getLocalSqliteDb(): Promise<Database> {
   if (!initPromise) {
     initPromise = (async () => {
       const SQL = await initSqlJs({
-        locateFile: () => '/sql-wasm.wasm',
+        locateFile: () => `${import.meta.env.BASE_URL}sql-wasm.wasm`,
       });
 
       const savedBytes = await loadPersistedBytes();

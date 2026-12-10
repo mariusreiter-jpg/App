@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { DailyTrackerView } from './daily/DailyTrackerView';
 import { WeeklyOverviewView } from './daily/WeeklyOverviewView';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import {
   getDailyLogForDate,
   getDailyTrackerMeta,
@@ -244,15 +245,18 @@ export function HeuteScreen({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenImportSync}
-            aria-label="Sync-Status öffnen"
-            className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full bg-white/[0.10] px-3 text-[11px] font-medium text-white/90 backdrop-blur-xs transition-colors hover:bg-white/[0.16]"
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${syncBadge.dotClass}`} />
-            <span className="tabular-nums">{syncBadge.label}</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <PWAInstallButton variant="compact" />
+            <button
+              type="button"
+              onClick={onOpenImportSync}
+              aria-label="Sync-Status öffnen"
+              className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full bg-white/[0.10] px-3 text-[11px] font-medium text-white/90 backdrop-blur-xs transition-colors hover:bg-white/[0.16]"
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${syncBadge.dotClass}`} />
+              <span className="tabular-nums">{syncBadge.label}</span>
+            </button>
+          </div>
         </header>
 
         {/* Zentrierte Hauptmetrik */}

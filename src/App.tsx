@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { APP_ROUTES, type AppRouteId } from './ui/navigation/routes';
 import { BottomNavBar } from './ui/components/BottomNavBar';
 import { MoreNavigationSheet } from './ui/components/MoreNavigationSheet';
+import { OfflineIndicator } from './ui/components/OfflineIndicator';
 import { HeuteScreen } from './ui/screens/HeuteScreen';
 import { TrainingScreen } from './ui/screens/TrainingScreen';
 import { UebungenScreen } from './ui/screens/UebungenScreen';
@@ -125,6 +126,8 @@ export default function App() {
             <span className="h-3.5 w-3.5 rounded-full bg-black ring-1 ring-white/10" />
             <span>Offline · Lokal</span>
           </div>
+
+          <OfflineIndicator />
 
           <div
             key={appSessionKey}

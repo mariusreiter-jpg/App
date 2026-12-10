@@ -39,8 +39,7 @@ interface ImportSyncScreenProps {
   onOpenSettings: () => void;
 }
 
-const SAMPLE_CSV_URL =
-  '/assets/aistudio/BEISPIEL_hlth_center_fitness_data_3624cef3.csv';
+const SAMPLE_CSV_URL = `${import.meta.env.BASE_URL}assets/aistudio/BEISPIEL_hlth_center_fitness_data_3624cef3.csv`;
 const SAMPLE_CSV_DISPLAY_NAME = 'BEISPIEL_hlth_center_fitness_data.csv';
 
 const FIELD_LABELS: Record<string, string> = {
