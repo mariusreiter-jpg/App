@@ -142,6 +142,44 @@ export interface ActiveProgramPlan {
   rotationDays: RotationDayRecord[];
 }
 
+export interface SplitSummaryRecord {
+  program: ProgramRecord;
+  dayCount: number;
+  dayLabels: string[];
+  exerciseCount: number;
+  totalTargetSets: number;
+}
+
+export interface SplitDayExerciseDraft {
+  exerciseId: number;
+  exerciseDisplayName: string;
+  muscleGroupName: string;
+  targetSets: number;
+  repMin: number;
+  repMax: number;
+}
+
+export interface SplitDayDraft {
+  id: string;
+  label: string;
+  exercises: SplitDayExerciseDraft[];
+}
+
+export interface CreateTrainingSplitInput {
+  name: string;
+  notes?: string | null;
+  activateImmediately?: boolean;
+  days: Array<{
+    label: string;
+    exercises: Array<{
+      exerciseId: number;
+      targetSets: number;
+      repMin: number | null;
+      repMax: number | null;
+    }>;
+  }>;
+}
+
 export interface WorkoutRecord {
   id: number;
   dailyLogId: number;

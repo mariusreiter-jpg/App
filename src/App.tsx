@@ -23,6 +23,7 @@ import {
   type CatalogSettings,
   type ConfigurableFieldKey,
   type EffortType,
+  type GlobalFieldConfig,
 } from './data/catalog/types';
 import { runStartupHealthConnectSyncIfReady } from './data/healthconnect/healthConnectRepository';
 
@@ -132,6 +133,15 @@ export default function App() {
     [catalogSettings.fieldConfig, loadDiagnosticsAndSettings]
   );
 
+  const handleUpdateGlobalFieldConfig = useCallback(
+    async (nextConfig: GlobalFieldConfig) => {
+      const updated = await updateGlobalFieldConfig(nextConfig);
+      setCatalogSettings(updated);
+      await loadDiagnosticsAndSettings();
+    },
+    [loadDiagnosticsAndSettings]
+  );
+
   const handleSelectRoute = (route: AppRouteId) => {
     setActiveRoute(route);
     setMoreOpen(false);
@@ -146,15 +156,15 @@ export default function App() {
   return (
     <div className="min-h-dvh w-full bg-oled text-ink lg:bg-studio">
       <div className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col lg:grid lg:grid-cols-[minmax(0,430px)_1fr] lg:items-center lg:gap-12 lg:px-8 lg:py-6">
-        {/* OLED Smartphone-Ansicht */}
+        {/* OLED Smartphone-Ansicht mit durchgehendem Grau->Schwarz-Verlauf */}
         <section
           aria-label="App-Ansicht"
-          className="relative flex h-dvh w-full flex-col overflow-hidden bg-oled lg:mx-auto lg:h-[844px] lg:max-h-[calc(100dvh-3rem)] lg:w-[402px] lg:rounded-[38px] lg:border lg:border-white/[0.09] lg:shadow-[0_28px_90px_rgba(0,0,0,0.88)]"
+          className="app-dark-gradient relative flex h-dvh w-full flex-col overflow-hidden lg:mx-auto lg:h-[844px] lg:max-h-[calc(100dvh-3rem)] lg:w-[402px] lg:rounded-[38px] lg:border lg:border-white/[0.09] lg:shadow-[0_28px_90px_rgba(0,0,0,0.88)]"
         >
           {/* Dezente Statusleiste nur in der Desktop-Rahmenvorschau */}
           <div
             aria-hidden="true"
-            className="hidden h-7 shrink-0 items-center justify-between bg-[#0b0b0d] px-6 pt-1.5 text-[11px] font-medium text-ink-secondary tabular-nums lg:flex"
+            className="hidden h-7 shrink-0 items-center justify-between bg-black px-6 pt-1.5 text-[11px] font-medium text-ink-secondary tabular-nums lg:flex"
           >
             <span>19:15</span>
             <span className="h-3.5 w-3.5 rounded-full bg-black ring-1 ring-white/10" />
@@ -165,7 +175,7 @@ export default function App() {
 
           <div
             key={appSessionKey}
-            className="clean-scroll relative flex-1 overflow-y-auto bg-oled pb-24"
+            className="clean-scroll relative flex-1 overflow-y-auto bg-transparent pb-24"
           >
             {activeRoute === 'heute' ? (
               <HeuteScreen
@@ -204,6 +214,7 @@ export default function App() {
                 settings={catalogSettings}
                 onChangeEffortType={handleChangeEffortType}
                 onToggleGlobalField={handleToggleGlobalField}
+                onUpdateGlobalFieldConfig={handleUpdateGlobalFieldConfig}
                 diagnostics={dbDiagnostics}
                 loading={dbLoading}
                 error={dbError}

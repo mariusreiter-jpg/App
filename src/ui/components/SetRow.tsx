@@ -11,7 +11,7 @@ export interface LoggedSetItem {
   addedWeightKg?: number;
   reps: number;
   partials?: number;
-  rir: number;
+  rir: number | null;
   effortType?: 'RIR' | 'RPE';
   sideLabel?: string;
   completed: boolean;
@@ -21,19 +21,24 @@ interface SetRowProps {
   setItem: LoggedSetItem;
   isActive: boolean;
   density?: DensityMode;
+  showEffort?: boolean;
+  showSetType?: boolean;
   onSelect: () => void;
   onToggleComplete: () => void;
 }
 
 /**
  * Wiederverwendbare Satz-Zeile (Regel 6).
- * Zeigt Satznummer, Satztyp/Zielbereich, Seite (bei unilateral), Gewicht + Zusatzgewicht (Dezimalkomma),
- * Wdh. (+ Partials), RIR/RPE und Abhak-Button (>= 48 px).
+ * Zeigt Satznummer (im einfachen Modus schlicht „Satz 1, Satz 2 …“ ohne Satztyp-Etikett),
+ * Zielbereich, Seite (bei unilateral), Gewicht + Zusatzgewicht, Wdh. (+ Partials),
+ * optional RIR/RPE und Abhak-Button (>= 48 px).
  */
 export function SetRow({
   setItem,
   isActive,
   density,
+  showEffort = true,
+  showSetType = true,
   onSelect,
   onToggleComplete,
 }: SetRowProps) {
@@ -41,6 +46,7 @@ export function SetRow({
   const effortLabel = setItem.effortType ?? 'RIR';
   const hasAdded = (setItem.addedWeightKg ?? 0) > 0;
   const hasPartials = (setItem.partials ?? 0) > 0;
+  const displayEffort = showEffort && setItem.rir !== null;
 
   return (
     <div
@@ -58,14 +64,20 @@ export function SetRow({
         className="flex min-h-[var(--spacing-touch)] min-w-0 flex-1 items-center justify-between gap-2 text-left focus-visible:outline-2 focus-visible:outline-accent"
       >
         <div className="min-w-0">
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-mono text-xs font-bold text-ink-muted tabular-nums">
-              #{setItem.setOrder}
+          {showSetType ? (
+            <div className="flex items-baseline gap-1.5">
+              <span className="font-mono text-xs font-bold text-ink-muted tabular-nums">
+                #{setItem.setOrder}
+              </span>
+              <span className="truncate text-sm font-semibold text-ink">
+                {setItem.setTypeLabel}
+              </span>
+            </div>
+          ) : (
+            <span className="block truncate text-sm font-semibold text-ink tabular-nums">
+              Satz {setItem.setOrder}
             </span>
-            <span className="truncate text-sm font-semibold text-ink">
-              {setItem.setTypeLabel}
-            </span>
-          </div>
+          )}
           <p className="mt-0.5 truncate text-[11px] text-ink-muted tabular-nums">
             Ziel {setItem.targetReps} Wdh.
             {setItem.sideLabel ? ` · ${setItem.sideLabel}` : ''}
@@ -93,11 +105,13 @@ export function SetRow({
             )}
             <span className="ml-0.5 text-[11px] text-ink-muted">Wdh</span>
           </div>
-          <div className="text-right">
-            <span className="text-xs font-semibold text-ink-secondary">
-              {effortLabel} {formatDecimalDe(setItem.rir, 1)}
-            </span>
-          </div>
+          {displayEffort && setItem.rir !== null && (
+            <div className="text-right">
+              <span className="text-xs font-semibold text-ink-secondary">
+                {effortLabel} {formatDecimalDe(setItem.rir, 1)}
+              </span>
+            </div>
+          )}
         </div>
       </button>
 

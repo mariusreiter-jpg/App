@@ -11,11 +11,13 @@ import type {
 } from '../catalog/types';
 import {
   type ActiveProgramPlan,
+  type CreateTrainingSplitInput,
   type PreviousSessionSummary,
   type ProgramRecord,
   type RotationDayRecord,
   type SetSide,
   type SetType,
+  type SplitSummaryRecord,
   type TemplateItemRecord,
   type WorkoutRecord,
   type WorkoutSetInput,
@@ -313,6 +315,9 @@ export async function updateRotationDay(
 
 export async function deleteRotationDay(dayId: number): Promise<void> {
   const db = await getLocalSqliteDb();
+  db.run('UPDATE workouts SET rotation_day_id = NULL WHERE rotation_day_id = ?', [
+    dayId,
+  ]);
   db.run('DELETE FROM rotation_days WHERE id = ?', [dayId]);
   await persistLocalSqliteDb();
 }
@@ -328,6 +333,475 @@ export async function updateTemplateItemVideoUrl(
     templateItemId,
   ]);
   await persistLocalSqliteDb();
+}
+
+/** ===== TRAININGSSPLIT-KATALOG (MEHRERE SPLITS SPEICHERN & WECHSELN) ===== */
+
+export async function getProgramPlanById(
+  programId: number
+): Promise<ActiveProgramPlan | null> {
+  const db = await getLocalSqliteDb();
+  const progRes = db.exec(
+    'SELECT id, name, start_date, is_active, notes FROM programs WHERE id = ? LIMIT 1',
+    [programId]
+  );
+  const row = progRes[0]?.values[0];
+  if (!row) return null;
+
+  const program: ProgramRecord = {
+    id: Number(row[0]),
+    name: String(row[1]),
+    startDate: String(row[2]),
+    isActive: Number(row[3]) === 1,
+    notes: row[4] ? String(row[4]) : null,
+  };
+
+  const tmplRes = db.exec(
+    'SELECT id, program_id, name, sort_order FROM workout_templates WHERE program_id = ? ORDER BY sort_order ASC, id ASC',
+    [program.id]
+  );
+
+  const itemsRes = db.exec(
+    `
+    SELECT
+      ti.id,
+      ti.template_id,
+      wt.name AS template_name,
+      ti.item_order,
+      ti.exercise_id,
+      e.movement,
+      e.equipment,
+      e.load_type,
+      e.bench_angle,
+      e.body_position,
+      e.cable_height,
+      e.variant_note,
+      e.display_name,
+      mg.name AS muscle_group_name,
+      ti.default_setup_id,
+      ti.target_sets,
+      ti.rep_min,
+      ti.rep_max,
+      ti.set_scheme_json,
+      ti.rest_min_seconds,
+      ti.rest_max_seconds,
+      ti.cues,
+      ti.video_url
+    FROM template_items ti
+    JOIN workout_templates wt ON wt.id = ti.template_id
+    JOIN exercises e ON e.id = ti.exercise_id
+    JOIN muscle_groups mg ON mg.id = e.primary_muscle_group_id
+    WHERE wt.program_id = ?
+    ORDER BY wt.sort_order ASC, ti.item_order ASC, ti.id ASC
+  `,
+    [program.id]
+  );
+
+  const itemsByTemplate = new Map<number, TemplateItemRecord[]>();
+  for (const r of itemsRes[0]?.values ?? []) {
+    const templateId = Number(r[1]);
+    const displayName = buildExerciseDisplayName({
+      movement: String(r[5]),
+      equipment: String(r[6]),
+      load_type: String(r[7]),
+      bench_angle: r[8] ? String(r[8]) : null,
+      body_position: r[9] ? String(r[9]) : null,
+      cable_height: r[10] ? String(r[10]) : null,
+      variant_note: r[11] ? String(r[11]) : null,
+      display_name: r[12] ? String(r[12]) : null,
+    });
+    const record: TemplateItemRecord = {
+      id: Number(r[0]),
+      templateId,
+      templateName: String(r[2]),
+      itemOrder: Number(r[3]),
+      exerciseId: Number(r[4]),
+      exerciseDisplayName: displayName,
+      muscleGroupName: String(r[13]),
+      equipment: String(r[6]) as EquipmentType,
+      loadType: String(r[7]) as ExerciseLoadType,
+      defaultSetupId:
+        r[14] !== null && r[14] !== undefined ? Number(r[14]) : null,
+      targetSets: Number(r[15]),
+      repMin: r[16] !== null && r[16] !== undefined ? Number(r[16]) : null,
+      repMax: r[17] !== null && r[17] !== undefined ? Number(r[17]) : null,
+      setScheme: parseSetScheme(r[18] ? String(r[18]) : null),
+      restMinSeconds:
+        r[19] !== null && r[19] !== undefined ? Number(r[19]) : null,
+      restMaxSeconds:
+        r[20] !== null && r[20] !== undefined ? Number(r[20]) : null,
+      cues: r[21] ? String(r[21]) : null,
+      videoUrl: r[22] ? String(r[22]) : null,
+    };
+    const arr = itemsByTemplate.get(templateId) ?? [];
+    arr.push(record);
+    itemsByTemplate.set(templateId, arr);
+  }
+
+  const templates: WorkoutTemplateRecord[] = (tmplRes[0]?.values ?? []).map(
+    (r) => {
+      const id = Number(r[0]);
+      return {
+        id,
+        programId: Number(r[1]),
+        name: String(r[2]),
+        sortOrder: Number(r[3]),
+        items: itemsByTemplate.get(id) ?? [],
+      };
+    }
+  );
+  const templateMap = new Map(templates.map((t) => [t.id, t]));
+
+  const daysRes = db.exec(
+    'SELECT id, program_id, day_index, label, is_rest_day FROM rotation_days WHERE program_id = ? ORDER BY day_index ASC, id ASC',
+    [program.id]
+  );
+
+  const linkRes = db.exec(
+    `
+    SELECT rdt.rotation_day_id, rdt.template_id, rdt.sort_order
+    FROM rotation_day_templates rdt
+    JOIN rotation_days rd ON rd.id = rdt.rotation_day_id
+    WHERE rd.program_id = ?
+    ORDER BY rdt.rotation_day_id ASC, rdt.sort_order ASC
+  `,
+    [program.id]
+  );
+
+  const linksByDay = new Map<number, number[]>();
+  for (const r of linkRes[0]?.values ?? []) {
+    const dayId = Number(r[0]);
+    const tmplId = Number(r[1]);
+    const arr = linksByDay.get(dayId) ?? [];
+    arr.push(tmplId);
+    linksByDay.set(dayId, arr);
+  }
+
+  const rotationDays: RotationDayRecord[] = (daysRes[0]?.values ?? []).map(
+    (r) => {
+      const id = Number(r[0]);
+      const templateIds = linksByDay.get(id) ?? [];
+      return {
+        id,
+        programId: Number(r[1]),
+        dayIndex: Number(r[2]),
+        label: String(r[3]),
+        isRestDay: Number(r[4]) === 1,
+        templateIds,
+        templates: templateIds
+          .map((tid) => templateMap.get(tid))
+          .filter((t): t is WorkoutTemplateRecord => Boolean(t)),
+      };
+    }
+  );
+
+  return { program, templates, rotationDays };
+}
+
+export async function listAllTrainingSplits(): Promise<SplitSummaryRecord[]> {
+  const db = await getLocalSqliteDb();
+  const progsRes = db.exec(
+    'SELECT id, name, start_date, is_active, notes FROM programs ORDER BY is_active DESC, id ASC'
+  );
+  const rows = progsRes[0]?.values ?? [];
+  const results: SplitSummaryRecord[] = [];
+
+  for (const row of rows) {
+    const programId = Number(row[0]);
+    const program: ProgramRecord = {
+      id: programId,
+      name: String(row[1]),
+      startDate: String(row[2]),
+      isActive: Number(row[3]) === 1,
+      notes: row[4] ? String(row[4]) : null,
+    };
+
+    const daysRes = db.exec(
+      'SELECT label FROM rotation_days WHERE program_id = ? ORDER BY day_index ASC, id ASC',
+      [programId]
+    );
+    const dayLabels = (daysRes[0]?.values ?? []).map((r) => String(r[0]));
+
+    const statsRes = db.exec(
+      `
+      SELECT
+        COUNT(ti.id) AS exercise_count,
+        COALESCE(SUM(ti.target_sets), 0) AS total_sets
+      FROM rotation_days rd
+      JOIN rotation_day_templates rdt ON rdt.rotation_day_id = rd.id
+      JOIN template_items ti ON ti.template_id = rdt.template_id
+      WHERE rd.program_id = ?
+    `,
+      [programId]
+    );
+    const statRow = statsRes[0]?.values[0];
+    results.push({
+      program,
+      dayCount: dayLabels.length,
+      dayLabels,
+      exerciseCount: Number(statRow?.[0] ?? 0),
+      totalTargetSets: Number(statRow?.[1] ?? 0),
+    });
+  }
+
+  return results;
+}
+
+export async function activateTrainingSplit(programId: number): Promise<void> {
+  const db = await getLocalSqliteDb();
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run('UPDATE programs SET is_active = 0');
+    db.run('UPDATE programs SET is_active = 1 WHERE id = ?', [programId]);
+    db.run('COMMIT');
+    await persistLocalSqliteDb();
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
+export async function createFullTrainingSplit(
+  input: CreateTrainingSplitInput
+): Promise<number> {
+  const cleanName = input.name.trim();
+  if (!cleanName) {
+    throw new Error('Bitte einen Namen für den Trainingssplit angeben.');
+  }
+  const validDays = input.days.filter((d) => d.label.trim().length > 0);
+  if (validDays.length === 0) {
+    throw new Error('Bitte mindestens einen Trainingstag anlegen.');
+  }
+
+  const db = await getLocalSqliteDb();
+  const today = getLocalTodayIso();
+  const cleanNotes =
+    input.notes && input.notes.trim().length > 0 ? input.notes.trim() : null;
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    if (input.activateImmediately) {
+      db.run('UPDATE programs SET is_active = 0');
+    }
+
+    db.run(
+      'INSERT INTO programs (name, start_date, is_active, notes) VALUES (?, ?, ?, ?)',
+      [cleanName, today, input.activateImmediately ? 1 : 0, cleanNotes]
+    );
+    const programId = getLastInsertId(db);
+
+    validDays.forEach((day, dayIdx) => {
+      const cleanDayLabel = day.label.trim();
+      db.run(
+        'INSERT INTO workout_templates (program_id, name, sort_order) VALUES (?, ?, ?)',
+        [programId, cleanDayLabel, dayIdx + 1]
+      );
+      const templateId = getLastInsertId(db);
+
+      day.exercises.forEach((ex, exIdx) => {
+        db.run(
+          `INSERT INTO template_items (
+            template_id, item_order, exercise_id, default_setup_id,
+            target_sets, rep_min, rep_max, set_scheme_json,
+            rest_min_seconds, rest_max_seconds, cues, video_url
+          ) VALUES (?, ?, ?, NULL, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)`,
+          [
+            templateId,
+            exIdx + 1,
+            ex.exerciseId,
+            Math.max(1, Math.min(12, Math.round(ex.targetSets))),
+            ex.repMin,
+            ex.repMax,
+          ]
+        );
+      });
+
+      db.run(
+        'INSERT INTO rotation_days (program_id, day_index, label, is_rest_day) VALUES (?, ?, ?, 0)',
+        [programId, dayIdx + 1, cleanDayLabel]
+      );
+      const rotationDayId = getLastInsertId(db);
+
+      db.run(
+        'INSERT INTO rotation_day_templates (rotation_day_id, template_id, sort_order) VALUES (?, ?, 1)',
+        [rotationDayId, templateId]
+      );
+    });
+
+    db.run('COMMIT');
+    await persistLocalSqliteDb();
+    return programId;
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
+export async function updateFullTrainingSplit(
+  programId: number,
+  input: CreateTrainingSplitInput
+): Promise<void> {
+  const cleanName = input.name.trim();
+  if (!cleanName) {
+    throw new Error('Bitte einen Namen für den Trainingssplit angeben.');
+  }
+  const validDays = input.days.filter((d) => d.label.trim().length > 0);
+  if (validDays.length === 0) {
+    throw new Error('Bitte mindestens einen Trainingstag anlegen.');
+  }
+
+  const db = await getLocalSqliteDb();
+  const cleanNotes =
+    input.notes && input.notes.trim().length > 0 ? input.notes.trim() : null;
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run('UPDATE programs SET name = ?, notes = ? WHERE id = ?', [
+      cleanName,
+      cleanNotes,
+      programId,
+    ]);
+
+    if (input.activateImmediately) {
+      db.run('UPDATE programs SET is_active = 0');
+      db.run('UPDATE programs SET is_active = 1 WHERE id = ?', [programId]);
+    }
+
+    // Historische Workouts & Sätze bleiben 100 % erhalten (Fremdschlüssel sauber entkoppeln)
+    db.run(
+      `UPDATE workouts
+       SET rotation_day_id = NULL
+       WHERE rotation_day_id IN (SELECT id FROM rotation_days WHERE program_id = ?)`,
+      [programId]
+    );
+    db.run(
+      `UPDATE workout_sets
+       SET template_item_id = NULL
+       WHERE template_item_id IN (
+         SELECT ti.id FROM template_items ti
+         JOIN workout_templates wt ON wt.id = ti.template_id
+         WHERE wt.program_id = ?
+       )`,
+      [programId]
+    );
+
+    db.run('DELETE FROM rotation_days WHERE program_id = ?', [programId]);
+    db.run('DELETE FROM workout_templates WHERE program_id = ?', [programId]);
+
+    validDays.forEach((day, dayIdx) => {
+      const cleanDayLabel = day.label.trim();
+      db.run(
+        'INSERT INTO workout_templates (program_id, name, sort_order) VALUES (?, ?, ?)',
+        [programId, cleanDayLabel, dayIdx + 1]
+      );
+      const templateId = getLastInsertId(db);
+
+      day.exercises.forEach((ex, exIdx) => {
+        db.run(
+          `INSERT INTO template_items (
+            template_id, item_order, exercise_id, default_setup_id,
+            target_sets, rep_min, rep_max, set_scheme_json,
+            rest_min_seconds, rest_max_seconds, cues, video_url
+          ) VALUES (?, ?, ?, NULL, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)`,
+          [
+            templateId,
+            exIdx + 1,
+            ex.exerciseId,
+            Math.max(1, Math.min(12, Math.round(ex.targetSets))),
+            ex.repMin,
+            ex.repMax,
+          ]
+        );
+      });
+
+      db.run(
+        'INSERT INTO rotation_days (program_id, day_index, label, is_rest_day) VALUES (?, ?, ?, 0)',
+        [programId, dayIdx + 1, cleanDayLabel]
+      );
+      const rotationDayId = getLastInsertId(db);
+
+      db.run(
+        'INSERT INTO rotation_day_templates (rotation_day_id, template_id, sort_order) VALUES (?, ?, 1)',
+        [rotationDayId, templateId]
+      );
+    });
+
+    db.run('COMMIT');
+    await persistLocalSqliteDb();
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
+export async function duplicateTrainingSplit(
+  sourceProgramId: number
+): Promise<number> {
+  const source = await getProgramPlanById(sourceProgramId);
+  if (!source) {
+    throw new Error('Quell-Split wurde nicht gefunden.');
+  }
+
+  return createFullTrainingSplit({
+    name: `${source.program.name} (Kopie)`,
+    notes: source.program.notes,
+    activateImmediately: false,
+    days: source.rotationDays.map((day) => ({
+      label: day.label,
+      exercises: day.templates.flatMap((t) =>
+        t.items.map((item) => ({
+          exerciseId: item.exerciseId,
+          targetSets: item.targetSets,
+          repMin: item.repMin,
+          repMax: item.repMax,
+        }))
+      ),
+    })),
+  });
+}
+
+export async function deleteTrainingSplit(programId: number): Promise<void> {
+  const db = await getLocalSqliteDb();
+  const countRes = db.exec('SELECT COUNT(*) FROM programs');
+  const total = Number(countRes[0]?.values[0]?.[0] ?? 0);
+  if (total <= 1) {
+    throw new Error('Mindestens ein Trainingssplit muss erhalten bleiben.');
+  }
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `UPDATE workouts
+       SET rotation_day_id = NULL
+       WHERE rotation_day_id IN (SELECT id FROM rotation_days WHERE program_id = ?)`,
+      [programId]
+    );
+    db.run(
+      `UPDATE workout_sets
+       SET template_item_id = NULL
+       WHERE template_item_id IN (
+         SELECT ti.id FROM template_items ti
+         JOIN workout_templates wt ON wt.id = ti.template_id
+         WHERE wt.program_id = ?
+       )`,
+      [programId]
+    );
+    db.run('DELETE FROM programs WHERE id = ?', [programId]);
+
+    // Falls der aktive Split gelöscht wurde, ersten verbleibenden aktivieren
+    const activeRes = db.exec('SELECT id FROM programs WHERE is_active = 1 LIMIT 1');
+    if (!activeRes[0]?.values[0]) {
+      db.run(
+        'UPDATE programs SET is_active = 1 WHERE id = (SELECT id FROM programs ORDER BY id ASC LIMIT 1)'
+      );
+    }
+
+    db.run('COMMIT');
+    await persistLocalSqliteDb();
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
 }
 
 /** ===== BRÜCKE A ↔ B: DAILY LOG & WORKOUTS ===== */

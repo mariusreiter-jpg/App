@@ -16,6 +16,7 @@ import {
   type CatalogSettings,
   type ConfigurableFieldKey,
   type EffortType,
+  type GlobalFieldConfig,
 } from '../../data/catalog/types';
 import { formatDecimalDe, formatIsoDateDe } from '../format/deFormat';
 import { ExportSettingsSection } from './settings/ExportSettingsSection';
@@ -27,6 +28,7 @@ interface EinstellungenScreenProps {
   settings: CatalogSettings;
   onChangeEffortType: (next: EffortType) => Promise<void>;
   onToggleGlobalField: (key: ConfigurableFieldKey, enabled: boolean) => Promise<void>;
+  onUpdateGlobalFieldConfig: (nextConfig: GlobalFieldConfig) => Promise<void>;
   diagnostics: DatabaseDiagnostics | null;
   loading: boolean;
   error: string | null;
@@ -45,6 +47,7 @@ export function EinstellungenScreen({
   settings,
   onChangeEffortType,
   onToggleGlobalField,
+  onUpdateGlobalFieldConfig,
   diagnostics,
   loading,
   error,
@@ -78,12 +81,44 @@ export function EinstellungenScreen({
     }
   };
 
+  const isSimplePreset =
+    !settings.fieldConfig.effort_input &&
+    !settings.fieldConfig.set_type &&
+    !settings.fieldConfig.tempo &&
+    !settings.fieldConfig.intensity_technique;
+
+  const isAdvancedPreset =
+    settings.fieldConfig.effort_input && settings.fieldConfig.set_type;
+
+  const handleApplyTrainingPreset = async (mode: 'simple' | 'advanced') => {
+    setSavingKey(`preset-${mode}`);
+    try {
+      const nextConfig: GlobalFieldConfig =
+        mode === 'simple'
+          ? {
+              ...settings.fieldConfig,
+              effort_input: false,
+              set_type: false,
+              tempo: false,
+              intensity_technique: false,
+            }
+          : {
+              ...settings.fieldConfig,
+              effort_input: true,
+              set_type: true,
+            };
+      await onUpdateGlobalFieldConfig(nextConfig);
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
   const activeFieldsCount = CONFIGURABLE_FIELDS.filter(
     (f) => settings.fieldConfig[f.key]
   ).length;
 
   return (
-    <div className="flex min-h-full flex-col bg-oled px-[var(--spacing-screen-x)] pt-4 pb-6">
+    <div className="flex min-h-full flex-col bg-transparent px-[var(--spacing-screen-x)] pt-4 pb-6">
       <header className="mb-4">
         <p className="text-xs font-medium text-ink-muted">
           Backup, Export, Cardio &amp; Felder
@@ -118,21 +153,103 @@ export function EinstellungenScreen({
         {/* ===== Schritt 6 (SPEC 3.10): Export (.xlsx/.csv) & Drag-&-Drop-Spalten ===== */}
         <ExportSettingsSection onDataChanged={onRefresh} />
 
-        {/* ===== SPEC 3.1: Globale Standard-Metrik (RIR / RPE) ===== */}
+        {/* ===== Trainings-Modus: 1-Klick-Umschalter Einfach vs. Fortgeschritten ===== */}
         <AppCard>
-          <div className="flex items-center gap-2">
-            <Gauge
-              className="h-4 w-4 text-accent"
-              strokeWidth={1.9}
-              aria-hidden="true"
-            />
-            <h2 className="font-display text-base font-bold text-ink">
-              Standard-Metrik (RIR / RPE)
-            </h2>
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal
+                className="h-4 w-4 text-accent"
+                strokeWidth={1.9}
+                aria-hidden="true"
+              />
+              <h2 className="font-display text-base font-bold text-ink">
+                Trainings-Modus
+              </h2>
+            </div>
+            <span className="font-mono text-[11px] font-semibold text-accent-secondary">
+              {isSimplePreset
+                ? 'Einfach'
+                : isAdvancedPreset
+                  ? 'Fortgeschritten'
+                  : 'Individuell'}
+            </span>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-            Gilt global für neue Setups und Sätze. Kann pro Übungs-Setup
-            überschrieben werden – historische Sätze bleiben unverändert.
+            Schnellwechsel zwischen aufgeräumtem Logging (nur Gewicht, Wdh. &amp;
+            Satz 1, 2, 3) und Profi-Ansicht. Darunter lässt sich jedes Feld auch
+            einzeln an- oder abwählen.
+          </p>
+
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={savingKey === 'preset-simple'}
+              onClick={() => void handleApplyTrainingPreset('simple')}
+              className={`min-h-[var(--spacing-touch-lg)] rounded-[var(--radius-control)] border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                isSimplePreset
+                  ? 'border-[var(--color-accent-border)] bg-accent text-ink-on-accent shadow-[var(--shadow-accent-ring)]'
+                  : 'border-hairline bg-surface-elevated text-ink-secondary hover:text-ink'
+              }`}
+            >
+              <span className="block font-display text-sm font-bold">
+                Einfach
+              </span>
+              <span
+                className={`mt-0.5 block text-[11px] leading-snug ${
+                  isSimplePreset ? 'text-ink-on-accent/85' : 'text-ink-muted'
+                }`}
+              >
+                Ohne RIR/RPE &amp; Satztypen
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={savingKey === 'preset-advanced'}
+              onClick={() => void handleApplyTrainingPreset('advanced')}
+              className={`min-h-[var(--spacing-touch-lg)] rounded-[var(--radius-control)] border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                isAdvancedPreset
+                  ? 'border-[var(--color-accent-border)] bg-accent text-ink-on-accent shadow-[var(--shadow-accent-ring)]'
+                  : 'border-hairline bg-surface-elevated text-ink-secondary hover:text-ink'
+              }`}
+            >
+              <span className="block font-display text-sm font-bold">
+                Fortgeschritten
+              </span>
+              <span
+                className={`mt-0.5 block text-[11px] leading-snug ${
+                  isAdvancedPreset ? 'text-ink-on-accent/85' : 'text-ink-muted'
+                }`}
+              >
+                Mit RIR/RPE &amp; Satztypen
+              </span>
+            </button>
+          </div>
+        </AppCard>
+
+        {/* ===== SPEC 3.1: Globale Standard-Metrik (RIR / RPE) ===== */}
+        <AppCard className={!settings.fieldConfig.effort_input ? 'opacity-65' : ''}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Gauge
+                className="h-4 w-4 text-accent"
+                strokeWidth={1.9}
+                aria-hidden="true"
+              />
+              <h2 className="font-display text-base font-bold text-ink">
+                Standard-Metrik (RIR / RPE)
+              </h2>
+            </div>
+            {!settings.fieldConfig.effort_input && (
+              <span className="font-mono text-[11px] text-ink-muted">
+                Ausgeblendet
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+            {settings.fieldConfig.effort_input
+              ? 'Gilt global für neue Setups und Sätze. Kann pro Übungs-Setup überschrieben werden – historische Sätze bleiben unverändert.'
+              : 'Aktuell im Training ausgeblendet. Aktiviere unten „RIR / RPE anzeigen“ oder den Modus „Fortgeschritten“, um die Skala wieder einzublenden.'}
           </p>
 
           <div className="mt-3 grid grid-cols-2 gap-2">

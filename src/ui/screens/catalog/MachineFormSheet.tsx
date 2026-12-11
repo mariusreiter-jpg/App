@@ -119,7 +119,7 @@ export function MachineFormSheet({
   };
 
   return (
-    <div className="flex min-h-full flex-col bg-oled px-[var(--spacing-screen-x)] pt-4 pb-6">
+    <div className="flex min-h-full flex-col bg-transparent px-[var(--spacing-screen-x)] pt-4 pb-6">
       <header className="mb-4 flex items-center gap-2">
         <button
           type="button"

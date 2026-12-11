@@ -68,8 +68,8 @@ const FITNESS_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
 ];
 
 const NUTRITION_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
+  { id: 'fddb', label: 'FDDB', packageName: 'de.fddb.extender' },
   { id: 'yazio', label: 'YAZIO', packageName: 'com.yazio.android' },
-  { id: 'fddb', label: 'FDDB Extender', packageName: 'de.fddb.extender' },
   {
     id: 'cronometer',
     label: 'Cronometer',
@@ -131,7 +131,7 @@ export function HealthConnectSection({
     readStoredAppId(STORAGE_KEY_TRACKER, FITNESS_TRACKER_APPS, 'mi_fitness')
   );
   const [selectedNutritionId, setSelectedNutritionId] = useState<string>(() =>
-    readStoredAppId(STORAGE_KEY_NUTRITION, NUTRITION_TRACKER_APPS, 'yazio')
+    readStoredAppId(STORAGE_KEY_NUTRITION, NUTRITION_TRACKER_APPS, 'fddb')
   );
   const [syncing, setSyncing] = useState(false);
   const [lastResult, setLastResult] = useState<HealthConnectSyncResult | null>(

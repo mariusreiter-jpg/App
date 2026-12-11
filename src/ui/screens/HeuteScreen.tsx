@@ -57,6 +57,17 @@ interface HeuteScreenProps {
 }
 
 type TrackerMode = 'day' | 'week';
+type MacroLabelLang = 'de' | 'en';
+
+const MACRO_LANG_STORAGE_KEY = 'eisen_macro_label_lang';
+
+function readStoredMacroLang(): MacroLabelLang {
+  try {
+    return localStorage.getItem(MACRO_LANG_STORAGE_KEY) === 'en' ? 'en' : 'de';
+  } catch {
+    return 'de';
+  }
+}
 
 function formatSyncBadge(
   hcLastSyncedAt: string | null,
@@ -124,6 +135,21 @@ export function HeuteScreen({
   const todayIso = getLocalTodayIso();
   const [mode, setMode] = useState<TrackerMode>('day');
   const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
+  const [macroLang, setMacroLang] = useState<MacroLabelLang>(() =>
+    readStoredMacroLang()
+  );
+
+  const toggleMacroLang = useCallback(() => {
+    setMacroLang((prev) => {
+      const next: MacroLabelLang = prev === 'de' ? 'en' : 'de';
+      try {
+        localStorage.setItem(MACRO_LANG_STORAGE_KEY, next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const [meta, setMeta] = useState<DailyTrackerMeta>({
     programName: 'Diät',
@@ -258,10 +284,15 @@ export function HeuteScreen({
   const shownHrv =
     mode === 'week' ? weekReport?.summary.avgHrvMs ?? null : log.hrvMs;
 
+  const macroLabels =
+    macroLang === 'de'
+      ? { protein: 'Eiweiß', carbs: 'Kohlenhydrate', fat: 'Fett' }
+      : { protein: 'Proteins', carbs: 'Carbs', fat: 'Fats' };
+
   return (
-    <div className="flex min-h-full flex-col bg-oled pb-6">
-      {/* ===== TAGESBILANZ HERO (OHNE DOPPELTE NAVIGATION) ===== */}
-      <section className="hero-fluted-backdrop px-[var(--spacing-screen-x)] pt-3.5 pb-5">
+    <div className="flex min-h-full flex-col bg-transparent pb-6">
+      {/* ===== OBERER KOPF (PROGRAMM, SYNC & TAG/WOCHE) ===== */}
+      <section className="hero-fluted-backdrop px-[var(--spacing-screen-x)] pt-3.5 pb-2.5">
         {/* Obere Leiste: Programm/Datum + Sync-Status */}
         <header className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -296,7 +327,7 @@ export function HeuteScreen({
         </header>
 
         {/* Kompakte Zeile: Tag/Woche-Umschalter + Datumswechsel */}
-        <div className="mt-4 flex items-center justify-between gap-2">
+        <div className="mt-3.5 flex items-center justify-between gap-2">
           <div
             role="tablist"
             aria-label="Ansicht wählen"
@@ -363,57 +394,74 @@ export function HeuteScreen({
             </span>
           )}
         </div>
+      </section>
 
-        {/* Tagesbilanz: Gewicht + Gegessene Kalorien & Makros */}
-        <div className="mt-4 rounded-[20px] bg-white/[0.06] p-3.5 ring-1 ring-white/[0.08]">
+      {/* ===== FEST OBEN ANGEPINNTE TAGESBILANZ: GEWICHT + GEGESSENE KALORIEN & MAKROS ===== */}
+      <div className="sticky top-0 z-20 bg-black/82 px-[var(--spacing-screen-x)] pt-1.5 pb-2.5 backdrop-blur-md">
+        <div className="rounded-[20px] bg-white/[0.06] p-3.5 ring-1 ring-white/[0.09]">
           {/* Zeile 1: Körpergewicht & Gegessene Kalorien */}
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <span className="block text-[11px] font-medium text-ink-secondary">
+            <div className="min-w-0">
+              <span className="block truncate text-[11px] font-medium text-ink-secondary">
                 {mode === 'day'
                   ? isHeroWeightToday
                     ? `Gewicht${log.weighInTime ? ` · ${log.weighInTime}` : ''}`
                     : 'Letztes Gewicht'
                   : 'Ø Gewicht (Woche)'}
               </span>
-              <p className="mt-1 font-display text-[28px] font-semibold leading-none tracking-tight text-white tabular-nums">
-                {mode === 'week'
-                  ? weekReport?.summary.avgBodyweightKg !== null &&
-                    weekReport?.summary.avgBodyweightKg !== undefined
-                    ? `${formatWeightDe(weekReport.summary.avgBodyweightKg)}`
-                    : '–'
-                  : heroWeight !== null
-                    ? `${formatWeightDe(heroWeight)}`
-                    : '–'}
-                <span className="ml-1 text-sm font-medium text-ink-secondary">
+              <p className="mt-1 flex items-baseline gap-1 whitespace-nowrap font-display text-[23px] font-semibold leading-none tracking-tight text-white tabular-nums sm:text-[28px]">
+                <span>
+                  {mode === 'week'
+                    ? weekReport?.summary.avgBodyweightKg !== null &&
+                      weekReport?.summary.avgBodyweightKg !== undefined
+                      ? `${formatWeightDe(weekReport.summary.avgBodyweightKg)}`
+                      : '–'
+                    : heroWeight !== null
+                      ? `${formatWeightDe(heroWeight)}`
+                      : '–'}
+                </span>
+                <span className="text-xs font-medium text-ink-secondary sm:text-sm">
                   kg
                 </span>
               </p>
             </div>
 
-            <div className="border-l border-white/10 pl-3">
-              <span className="flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
-                <Flame size={12} className="text-[#F59E0B]" aria-hidden="true" />
-                <span>
+            <div className="min-w-0 border-l border-white/10 pl-3">
+              <span className="flex items-center gap-1 truncate text-[11px] font-medium text-ink-secondary">
+                <Flame size={12} className="shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                <span className="truncate">
                   {mode === 'week' ? 'Ø Gegessen' : 'Gegessen'}
                 </span>
               </span>
-              <p className="mt-1 font-display text-[28px] font-semibold leading-none tracking-tight text-white tabular-nums">
-                {shownKcal !== null ? shownKcal.toLocaleString('de-DE') : '–'}
-                <span className="ml-1 text-sm font-medium text-ink-secondary">
+              <p className="mt-1 flex items-baseline gap-1 whitespace-nowrap font-display text-[23px] font-semibold leading-none tracking-tight text-white tabular-nums sm:text-[28px]">
+                <span>
+                  {shownKcal !== null ? shownKcal.toLocaleString('de-DE') : '–'}
+                </span>
+                <span className="text-xs font-medium text-ink-secondary sm:text-sm">
                   kcal
                 </span>
               </p>
             </div>
           </div>
 
-          {/* Zeile 2: Gegessener Makro-Split (Eiweiß / Carbs / Fett) */}
-          <div className="mt-3.5 border-t border-white/10 pt-3">
+          {/* Zeile 2: Gegessener Makro-Split (Antippen wechselt Deutsch <-> Englisch) */}
+          <button
+            type="button"
+            onClick={toggleMacroLang}
+            aria-label={
+              macroLang === 'de'
+                ? 'Makro-Bezeichnungen auf Englisch wechseln (Proteins, Carbs, Fats)'
+                : 'Makro-Bezeichnungen auf Deutsch wechseln (Eiweiß, Kohlenhydrate, Fett)'
+            }
+            className="mt-3 block w-full rounded-[12px] border-t border-white/10 pt-2.5 text-left transition-opacity active:opacity-80"
+          >
             <div className="grid grid-cols-3 gap-2">
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[#2F80ED]" />
-                  <span className="text-[11px] text-ink-secondary">Eiweiß</span>
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#2F80ED]" />
+                  <span className="truncate text-[11px] text-ink-secondary">
+                    {macroLabels.protein}
+                  </span>
                 </div>
                 <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
                   {shownProtein !== null ? `${Math.round(shownProtein)} g` : '– g'}
@@ -425,10 +473,12 @@ export function HeuteScreen({
                 </p>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[#34D399]" />
-                  <span className="text-[11px] text-ink-secondary">Carbs</span>
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#34D399]" />
+                  <span className="truncate text-[11px] text-ink-secondary">
+                    {macroLabels.carbs}
+                  </span>
                 </div>
                 <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
                   {shownCarbs !== null ? `${Math.round(shownCarbs)} g` : '– g'}
@@ -440,10 +490,17 @@ export function HeuteScreen({
                 </p>
               </div>
 
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
-                  <span className="text-[11px] text-ink-secondary">Fett</span>
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#F59E0B]" />
+                    <span className="truncate text-[11px] text-ink-secondary">
+                      {macroLabels.fat}
+                    </span>
+                  </div>
+                  <span className="shrink-0 font-mono text-[9px] font-semibold text-white/35 uppercase">
+                    {macroLang}
+                  </span>
                 </div>
                 <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
                   {shownFat !== null ? `${Math.round(shownFat)} g` : '– g'}
@@ -480,11 +537,13 @@ export function HeuteScreen({
                 <div className="h-full w-full bg-white/5" />
               )}
             </div>
-          </div>
+          </button>
         </div>
+      </div>
 
-        {/* Kompakte 3er-Kachelreihe: Schritte · Schlaf · HRV */}
-        <div className="mt-2.5 grid grid-cols-3 gap-2">
+      {/* Kompakte 3er-Kachelreihe: Schritte · Schlaf · HRV */}
+      <div className="px-[var(--spacing-screen-x)] pb-3">
+        <div className="grid grid-cols-3 gap-2">
           <div className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 ring-1 ring-white/[0.06]">
             <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
               <Footprints size={13} className="text-[#60A5FA]" aria-hidden="true" />
@@ -515,7 +574,7 @@ export function HeuteScreen({
             </p>
           </div>
         </div>
-      </section>
+      </div>
 
       {/* ===== HAUPTINHALT: TAGESANSICHT ODER WOCHE FR–DO ===== */}
       <div className="flex flex-col gap-3 px-[var(--spacing-screen-x)] pt-1">

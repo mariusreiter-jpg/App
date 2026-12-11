@@ -27,6 +27,8 @@ export type ExecutionType = 'bilateral' | 'unilateral';
 export type UnilateralLimb = 'arm' | 'leg' | 'custom';
 
 export type ConfigurableFieldKey =
+  | 'effort_input'
+  | 'set_type'
   | 'manufacture_year'
   | 'cam_setting'
   | 'seat_height'
@@ -62,6 +64,20 @@ export interface ConfigurableFieldMeta {
 }
 
 export const CONFIGURABLE_FIELDS: ReadonlyArray<ConfigurableFieldMeta> = [
+  {
+    key: 'effort_input',
+    label: 'RIR / RPE anzeigen',
+    hint: 'Satz-Logging · Anstrengung (RIR oder RPE) pro Satz',
+    scope: 'satz',
+    placeholder: 'z. B. 1 RIR',
+  },
+  {
+    key: 'set_type',
+    label: 'Satztypen anzeigen',
+    hint: 'Satz-Logging · Arbeitssatz, Top, Back-off, Feeder, Warm-up',
+    scope: 'satz',
+    placeholder: 'Arbeitssatz',
+  },
   {
     key: 'manufacture_year',
     label: 'Baujahr',
@@ -142,6 +158,8 @@ export const SETUP_OPTIONAL_FIELDS: ReadonlyArray<
 );
 
 export const DEFAULT_GLOBAL_FIELD_CONFIG: GlobalFieldConfig = {
+  effort_input: true,
+  set_type: true,
   manufacture_year: false,
   cam_setting: true,
   seat_height: true,

@@ -341,7 +341,7 @@ export function UebungenScreen({
     selectedMuscleGroupId === null ? 1 : selectedMovement === null ? 2 : 3;
 
   return (
-    <div className="flex min-h-full flex-col bg-oled px-[var(--spacing-screen-x)] pt-4 pb-6">
+    <div className="flex min-h-full flex-col bg-transparent px-[var(--spacing-screen-x)] pt-4 pb-6">
       <header className="mb-3.5">
         <p className="text-xs font-medium text-ink-muted">
           Katalog, Maschinen &amp; Setups

@@ -14,6 +14,7 @@ import { AppCard } from '../components/AppCard';
 import {
   BodyVolumeHeatmap,
   MuscleGroupIllustration,
+  getMuscleHeatColor,
 } from '../components/MuscleAnatomyVisual';
 import {
   getDailyTrendPoints,
@@ -443,7 +444,7 @@ export function VerlaufScreen({
   const selectedSetup = loggedSetups.find((s) => s.setupId === selectedSetupId);
 
   return (
-    <div className="flex min-h-full flex-col gap-3.5 bg-oled px-[var(--spacing-screen-x)] pt-4 pb-6">
+    <div className="flex min-h-full flex-col gap-3.5 bg-transparent px-[var(--spacing-screen-x)] pt-4 pb-6">
       <header>
         <p className="text-xs font-medium text-ink-muted">
           Trends &amp; Progression
@@ -653,11 +654,18 @@ export function VerlaufScreen({
 
         {muscleVolumeReport && muscleVolumeReport.items.length > 0 ? (
           <div className="mt-3 flex flex-col gap-3">
-            {/* Anatomie-Heatmap Vorder- & Rückseite */}
+            {/* Anatomie-Heatmap Vorder- & Rückseite (Hellgelb -> Dunkelrot) */}
             <BodyVolumeHeatmap
               items={muscleVolumeReport.items}
               selectedMuscleName={highlightedMuscle}
               onSelectMuscle={setHighlightedMuscle}
+              referenceMaxSets={
+                volumeScope === 'workout'
+                  ? 6
+                  : volumeScope === 'week7'
+                    ? 12
+                    : 30
+              }
             />
 
             {/* Sortierte Volumen-Balken mit Muskel-Illustration & Anteil */}
@@ -666,6 +674,16 @@ export function VerlaufScreen({
                 const isSelected = highlightedMuscle === item.muscleGroupName;
                 const isDimmed =
                   highlightedMuscle !== null && !isSelected;
+                const maxSets = muscleVolumeReport.items[0]?.hardSets ?? 1;
+                const heatColor = getMuscleHeatColor(
+                  item.hardSets,
+                  maxSets,
+                  volumeScope === 'workout'
+                    ? 6
+                    : volumeScope === 'week7'
+                      ? 12
+                      : 30
+                );
                 return (
                   <li key={item.muscleGroupId}>
                     <button
@@ -677,7 +695,7 @@ export function VerlaufScreen({
                       }
                       className={`flex w-full items-center gap-3 rounded-[14px] border px-3 py-2.5 text-left transition-all ${
                         isSelected
-                          ? 'border-accent/60 bg-accent-soft'
+                          ? 'border-white/30 bg-surface-elevated'
                           : 'border-white/[0.06] bg-surface-elevated/70 hover:border-white/15'
                       } ${isDimmed ? 'opacity-50' : ''}`}
                     >
@@ -700,9 +718,10 @@ export function VerlaufScreen({
                         </div>
                         <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/[0.07]">
                           <div
-                            className="h-full rounded-full bg-accent transition-all"
+                            className="h-full rounded-full transition-all"
                             style={{
                               width: `${Math.max(6, item.sharePercent)}%`,
+                              backgroundColor: heatColor,
                             }}
                           />
                         </div>

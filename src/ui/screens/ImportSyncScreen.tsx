@@ -233,7 +233,7 @@ export function ImportSyncScreen({
   };
 
   return (
-    <div className="flex min-h-full flex-col gap-3.5 bg-oled px-[var(--spacing-screen-x)] pt-4 pb-6">
+    <div className="flex min-h-full flex-col gap-3.5 bg-transparent px-[var(--spacing-screen-x)] pt-4 pb-6">
       <header className="flex items-end justify-between gap-2">
         <div>
           <p className="text-xs font-medium text-ink-muted">

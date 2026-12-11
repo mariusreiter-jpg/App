@@ -101,12 +101,21 @@ class HealthConnectWebBridge(
     @JavascriptInterface
     fun openAppPackage(packageName: String): Boolean {
         if (packageName.isBlank()) return false
+        val candidates = if (packageName == "de.fddb.extender") {
+            listOf("de.fddb.extender", "info.fddb.fddbmobile")
+        } else {
+            listOf(packageName)
+        }
         return runCatching {
-            val intent = context.packageManager.getLaunchIntentForPackage(packageName)
-                ?: return false
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
+            for (pkg in candidates) {
+                val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+                if (intent != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                    return@runCatching true
+                }
+            }
+            false
         }.getOrDefault(false)
     }
 
@@ -300,13 +309,16 @@ class HealthConnectWebBridge(
 
                 val nutritionArray = JSONArray()
                 if (granted.contains(PERM_NUTRITION)) {
+                    val today = LocalDate.now(zone)
+                    val startLocal = today.minusDays(29).atStartOfDay()
+                    // Kompletter heutiger Tag bis 23:59:59 (inkl. vorausgeplanter / Ganztages-Einträge aus FDDB)
+                    val endOfTodayLocal = today.plusDays(1).atStartOfDay()
+                    val nutritionRange = TimeRangeFilter.between(
+                        startLocal.atZone(zone).toInstant(),
+                        endOfTodayLocal.atZone(zone).toInstant(),
+                    )
                     var nutritionBucketsAdded = 0
                     runCatching {
-                        val today = LocalDate.now(zone)
-                        val startLocal = today.minusDays(29).atStartOfDay()
-                        val endLocal = LocalDateTime.now(zone).let { current ->
-                            if (current.isAfter(startLocal)) current else startLocal.plusMinutes(1)
-                        }
                         val buckets = client.aggregateGroupByPeriod(
                             AggregateGroupByPeriodRequest(
                                 metrics = setOf(
@@ -315,7 +327,7 @@ class HealthConnectWebBridge(
                                     NutritionRecord.TOTAL_CARBOHYDRATE_TOTAL,
                                     NutritionRecord.TOTAL_FAT_TOTAL,
                                 ),
-                                timeRangeFilter = TimeRangeFilter.between(startLocal, endLocal),
+                                timeRangeFilter = TimeRangeFilter.between(startLocal, endOfTodayLocal),
                                 timeRangeSlicer = Period.ofDays(1),
                             )
                         )
@@ -342,7 +354,7 @@ class HealthConnectWebBridge(
 
                     if (nutritionBucketsAdded == 0) {
                         runCatching {
-                            val records = readAllRecords(client, NutritionRecord::class, range)
+                            val records = readAllRecords(client, NutritionRecord::class, nutritionRange)
                             for (r in records) {
                                 val kcal = r.energy?.inKilocalories
                                 val protein = r.protein?.inGrams

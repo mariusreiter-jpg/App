@@ -202,7 +202,7 @@ export function DailyTrackerView({
           <FieldSourceControl source={log.fieldSources.bodyweight_kg} />
         </div>
 
-        <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-surface-elevated px-2.5 py-1.5 shadow-[var(--shadow-accent-ring)]">
+        <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-surface-elevated px-3 py-1.5 shadow-[var(--shadow-accent-ring)]">
           <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
             <input
               type="text"
@@ -221,9 +221,9 @@ export function DailyTrackerView({
                   ? formatWeightDe(fallbackBodyweightKg)
                   : 'z. B. 104,4'
               }
-              className="min-h-[40px] w-24 bg-transparent font-mono text-2xl font-bold text-ink tabular-nums placeholder:text-ink-muted focus:outline-none"
+              className="min-h-[40px] w-full min-w-0 flex-1 bg-transparent font-mono text-2xl font-bold text-ink tabular-nums placeholder:text-ink-muted focus:outline-none"
             />
-            <span className="font-mono text-xs font-medium text-ink-secondary">
+            <span className="shrink-0 font-mono text-sm font-medium text-ink-secondary">
               kg
             </span>
           </div>
@@ -358,8 +358,8 @@ export function DailyTrackerView({
                 htmlFor="daily-carbs"
                 className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
               >
-                <span className="h-2 w-2 rounded-full bg-[#34D399]" />
-                <span>Carbs (g)</span>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-[#34D399]" />
+                <span className="truncate">Kohlenhydrate (g)</span>
               </label>
               <FieldSourceControl
                 source={log.fieldSources.carbs_g}

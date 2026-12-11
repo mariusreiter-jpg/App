@@ -1,13 +1,23 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   ArrowLeftRight,
+  ArrowRight,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Disc3,
   ExternalLink,
   Flag,
   GitBranch,
+  GripVertical,
   History,
   Link2,
   Pause,
@@ -21,7 +31,10 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { AppCard } from '../../components/AppCard';
-import { MuscleGroupIllustration } from '../../components/MuscleAnatomyVisual';
+import {
+  MuscleGroupIllustration,
+  type MuscleVolumeItem,
+} from '../../components/MuscleAnatomyVisual';
 import {
   OptionalFieldDisplay,
   OptionalFieldInput,
@@ -151,8 +164,12 @@ function getSideLabelsForSetup(setup: ExerciseSetupRecord | null): {
 }
 
 /**
- * Aktives Workout im freigegebenen Design (Variante C: Scroll-Rad + ausklappbare Vorwoche + Pausentimer)
- * vollständig an SQLite (workouts, workout_sets, exercise_setups, daily_logs) angebunden.
+ * Aktives Workout mit einhandfreundlichen, vertikal scrollbaren Übungskarten:
+ * - Keine oberen Übungs-Tabs mehr: alle Übungen liegen in Trainingsreihenfolge untereinander
+ * - Übungskarten lassen sich per Gedrückthalten (Long-Press) oder Griff-Symbol umsortieren
+ * - Geplante Satz-Anzahl aus dem Plan wird respektiert: nach Erreichen der Zielsätze
+ *   wird „Weiter zur nächsten Übung“ (oder „+ Zusatzsatz hinzufügen“) angeboten
+ * - Freie hochzählende Pausen-Stoppuhr ohne starre Pausenvorgabe
  */
 export function ActiveWorkoutView({
   workout,
@@ -166,7 +183,9 @@ export function ActiveWorkoutView({
   onDiscardWorkout,
 }: ActiveWorkoutViewProps) {
   const [slots, setSlots] = useState<ActiveWorkoutExerciseSlot[]>(initialSlots);
-  const [activeSlotIdx, setActiveSlotIdx] = useState<number>(0);
+  const [activeSlotKey, setActiveSlotKey] = useState<string>(
+    initialSlots[0]?.slotKey ?? ''
+  );
 
   // Workout-Titel direkt anpassbar
   const [workoutTitle, setWorkoutTitle] = useState<string>(workout.title);
@@ -177,6 +196,24 @@ export function ActiveWorkoutView({
   const [setsBySlot, setSetsBySlot] = useState<
     Record<string, WorkoutSetRecord[]>
   >({});
+
+  // Explizite Freigabe für einen Zusatzsatz über die geplanten Zielsätze hinaus
+  const [extraSetUnlockedBySlot, setExtraSetUnlockedBySlot] = useState<
+    Record<string, boolean>
+  >({});
+
+  // Drag-and-Drop per Long-Press oder Griff-Symbol zum Umsortieren der Übungskarten
+  const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const longPressTimerRef = useRef<number | null>(null);
+  const pendingDragRef = useRef<{
+    slotKey: string;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    targetEl: HTMLElement;
+  } | null>(null);
+  const [draggingSlotKey, setDraggingSlotKey] = useState<string | null>(null);
+  const draggingSlotKeyRef = useRef<string | null>(null);
 
   // Aktives Setup + Versionen & Vorwoche (letzte 2 Einheiten) für aktuelle Übung
   const [setupGroups, setSetupGroups] = useState<SetupVersionGroup[]>([]);
@@ -201,7 +238,7 @@ export function ActiveWorkoutView({
     cable_specs: null,
   });
 
-  // Video-Link bearbeiten (falls für Template-Übung noch keiner hinterlegt ist)
+  // Video-Link bearbeiten
   const [editingVideoUrl, setEditingVideoUrl] = useState(false);
   const [draftVideoUrl, setDraftVideoUrl] = useState('');
 
@@ -229,23 +266,30 @@ export function ActiveWorkoutView({
   const [finishOpen, setFinishOpen] = useState<boolean>(false);
   const [confirmDiscard, setConfirmDiscard] = useState<boolean>(false);
 
-  const activeSlot = slots[activeSlotIdx] ?? null;
-  const activeSlotKey = activeSlot?.slotKey ?? '';
+  const activeSlotIdx = useMemo(() => {
+    if (slots.length === 0) return -1;
+    const found = slots.findIndex((s) => s.slotKey === activeSlotKey);
+    return found >= 0 ? found : 0;
+  }, [slots, activeSlotKey]);
+
+  const activeSlot = activeSlotIdx >= 0 ? slots[activeSlotIdx] : null;
+  const resolvedActiveKey = activeSlot?.slotKey ?? '';
+
   const currentSlotSets = useMemo(
-    () => (activeSlotKey ? setsBySlot[activeSlotKey] ?? [] : []),
-    [setsBySlot, activeSlotKey]
+    () => (resolvedActiveKey ? setsBySlot[resolvedActiveKey] ?? [] : []),
+    [setsBySlot, resolvedActiveKey]
   );
 
   // Aktives Setup für die aktuelle Übung auflösen
   const activeSetup: ExerciseSetupRecord | null = useMemo(() => {
     if (setupGroups.length === 0) return null;
-    const chosenId = selectedSetupIdBySlot[activeSlotKey];
+    const chosenId = selectedSetupIdBySlot[resolvedActiveKey];
     if (chosenId) {
       const found = setupGroups.find((g) => g.active.id === chosenId);
       if (found) return found.active;
     }
     return setupGroups[0].active;
-  }, [setupGroups, selectedSetupIdBySlot, activeSlotKey]);
+  }, [setupGroups, selectedSetupIdBySlot, resolvedActiveKey]);
 
   const linkedMachine: MachineRecord | null = useMemo(() => {
     if (!activeSetup?.machineId) return null;
@@ -265,6 +309,20 @@ export function ActiveWorkoutView({
     () => getSideLabelsForSetup(activeSetup),
     [activeSetup]
   );
+
+  const effortVisible = resolveFieldVisibility(
+    'effort_input',
+    settings.fieldConfig,
+    linkedMachine?.fieldOverrides,
+    activeSetup?.fieldOverrides
+  ).visible;
+
+  const setTypeVisible = resolveFieldVisibility(
+    'set_type',
+    settings.fieldConfig,
+    linkedMachine?.fieldOverrides,
+    activeSetup?.fieldOverrides
+  ).visible;
 
   const tempoVisible = resolveFieldVisibility(
     'tempo',
@@ -332,6 +390,8 @@ export function ActiveWorkoutView({
     setEditingSetId(null);
     setEditingSetupParams(false);
     setEditingVideoUrl(false);
+    setPrevExpanded(false);
+    setSetupPanelOpen(false);
     setDraftVideoUrl(activeSlot.videoUrl ?? '');
     void loadExerciseContext(activeSlot);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -349,11 +409,11 @@ export function ActiveWorkoutView({
       repMax: activeSlot.repMax,
       setScheme: activeSlot.setScheme,
     });
-    setSetType(nextTarget.setType);
+    setSetType(setTypeVisible ? nextTarget.setType : 'working');
     if (nextTarget.repMin !== null && currentSlotSets.length === 0) {
       setRepsFull(nextTarget.repMin);
     }
-  }, [activeSlot, currentSlotSets, editingSetId]);
+  }, [activeSlot, currentSlotSets, editingSetId, setTypeVisible]);
 
   useEffect(() => {
     if (sideInfo.isUnilateral) {
@@ -379,6 +439,125 @@ export function ActiveWorkoutView({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [timerRunning]);
+
+  // Sanftes Scrollen zur gewählten Übungskarte
+  const activateAndScrollToSlot = useCallback((slotKey: string) => {
+    setActiveSlotKey(slotKey);
+    window.requestAnimationFrame(() => {
+      const el = cardRefs.current.get(slotKey);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }, []);
+
+  // ===== DRAG-AND-DROP UMSORTIEREN (LONG-PRESS & GRIFF-SYMBOL) =====
+  const clearPendingLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pendingDragRef.current = null;
+  }, []);
+
+  const beginDrag = useCallback((slotKey: string, pointerId: number, el: HTMLElement) => {
+    draggingSlotKeyRef.current = slotKey;
+    setDraggingSlotKey(slotKey);
+    try {
+      el.setPointerCapture(pointerId);
+    } catch {
+      // Ignorieren, falls Pointer Capture nicht verfügbar
+    }
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try {
+        navigator.vibrate(18);
+      } catch {
+        // Ignorieren
+      }
+    }
+  }, []);
+
+  const handleGripPointerDown = useCallback(
+    (slotKey: string, e: ReactPointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      beginDrag(slotKey, e.pointerId, e.currentTarget);
+    },
+    [beginDrag]
+  );
+
+  const handleHeaderPointerDown = useCallback(
+    (slotKey: string, e: ReactPointerEvent<HTMLElement>) => {
+      if ((e.target as HTMLElement).closest('button, input, a')) return;
+      clearPendingLongPress();
+      const targetEl = e.currentTarget;
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      pendingDragRef.current = { slotKey, pointerId, startX, startY, targetEl };
+      longPressTimerRef.current = window.setTimeout(() => {
+        if (pendingDragRef.current?.slotKey === slotKey) {
+          beginDrag(slotKey, pointerId, targetEl);
+          pendingDragRef.current = null;
+        }
+      }, 360);
+    },
+    [beginDrag, clearPendingLongPress]
+  );
+
+  const handleReorderPointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => {
+      if (pendingDragRef.current) {
+        const dx = Math.abs(e.clientX - pendingDragRef.current.startX);
+        const dy = Math.abs(e.clientY - pendingDragRef.current.startY);
+        if (dx > 8 || dy > 8) {
+          clearPendingLongPress();
+        }
+      }
+
+      const draggedKey = draggingSlotKeyRef.current;
+      if (!draggedKey) return;
+
+      e.preventDefault();
+      const pointerY = e.clientY;
+
+      setSlots((prev) => {
+        const fromIdx = prev.findIndex((s) => s.slotKey === draggedKey);
+        if (fromIdx < 0) return prev;
+
+        let targetIdx = fromIdx;
+        for (let i = 0; i < prev.length; i += 1) {
+          const el = cardRefs.current.get(prev[i].slotKey);
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          const midY = rect.top + rect.height / 2;
+          if (i < fromIdx && pointerY < midY) {
+            targetIdx = i;
+            break;
+          }
+          if (i > fromIdx && pointerY > midY) {
+            targetIdx = i;
+          }
+        }
+
+        if (targetIdx === fromIdx) return prev;
+        const copy = [...prev];
+        const [moved] = copy.splice(fromIdx, 1);
+        copy.splice(targetIdx, 0, moved);
+        return copy;
+      });
+    },
+    [clearPendingLongPress]
+  );
+
+  const endDrag = useCallback(() => {
+    clearPendingLongPress();
+    if (draggingSlotKeyRef.current) {
+      draggingSlotKeyRef.current = null;
+      setDraggingSlotKey(null);
+    }
+  }, [clearPendingLongPress]);
+
+  useEffect(() => {
+    return () => clearPendingLongPress();
+  }, [clearPendingLongPress]);
 
   // Progressions-Hinweis (SPEC 3.6): prüft aktuelle Einheit, sonst letzte Vorwoche
   const progressionHint = useMemo(() => {
@@ -446,13 +625,17 @@ export function ActiveWorkoutView({
         templateItemId: activeSlot.templateItemId,
         setOrder: nextOrder,
         side: sideInfo.isUnilateral ? (side === 'right' ? 'right' : 'left') : 'both',
-        setType,
+        setType: setTypeVisible ? setType : existingSet ? existingSet.setType : 'working',
         loadKg,
         addedWeightKg,
         repsFull,
         repsPartials,
         effortType: effectiveEffort.value,
-        effortValue,
+        effortValue: effortVisible
+          ? effortValue
+          : existingSet
+            ? existingSet.effortValue
+            : null,
         tempo: tempo.trim() || null,
         restSeconds: restElapsedSeconds > 0 ? restElapsedSeconds : null,
         intensityTechnique: intensityTechnique.trim() || null,
@@ -465,6 +648,14 @@ export function ActiveWorkoutView({
           : [...list, saved];
         return { ...prev, [activeSlot.slotKey]: nextList };
       });
+
+      // Zusatzsatz-Freigabe nach dem Loggen wieder schließen, damit sauber gefragt wird
+      if (isWorkingSetType(saved.setType)) {
+        setExtraSetUnlockedBySlot((prev) => ({
+          ...prev,
+          [activeSlot.slotKey]: false,
+        }));
+      }
 
       setEditingSetId(null);
       setRepsPartials(0);
@@ -571,8 +762,8 @@ export function ActiveWorkoutView({
   const handlePickExercise = (exercise: ExerciseRecord) => {
     if (pickerMode === 'swap' && activeSlot) {
       setSlots((prev) =>
-        prev.map((s, idx) =>
-          idx === activeSlotIdx
+        prev.map((s) =>
+          s.slotKey === activeSlot.slotKey
             ? {
                 ...s,
                 exerciseId: exercise.id,
@@ -584,8 +775,9 @@ export function ActiveWorkoutView({
         )
       );
     } else if (pickerMode === 'add') {
+      const nextKey = `added-${Date.now()}-${exercise.id}`;
       const nextSlot: ActiveWorkoutExerciseSlot = {
-        slotKey: `added-${Date.now()}-${exercise.id}`,
+        slotKey: nextKey,
         templateItemId: null,
         templateName: 'Zusatzübung',
         exerciseId: exercise.id,
@@ -596,18 +788,18 @@ export function ActiveWorkoutView({
         repMin: 8,
         repMax: 12,
         setScheme: [],
-        restMinSeconds: 90,
-        restMaxSeconds: 150,
+        restMinSeconds: null,
+        restMaxSeconds: null,
         cues: null,
         videoUrl: null,
       };
       setSlots((prev) => [...prev, nextSlot]);
-      setActiveSlotIdx(slots.length);
+      activateAndScrollToSlot(nextKey);
     }
     setPickerMode('none');
   };
 
-  // Gesamtsummen für Abschluss-Sheet
+  // Gesamtsummen & Muskelgruppen-Volumen für Post-Workout-Heatmap
   const allLoggedSets = useMemo(
     () => Object.values(setsBySlot).flat(),
     [setsBySlot]
@@ -624,6 +816,72 @@ export function ActiveWorkoutView({
       ),
     [allLoggedSets]
   );
+
+  const muscleVolumeItems: MuscleVolumeItem[] = useMemo(() => {
+    const map = new Map<
+      string,
+      { muscleGroupId: number; muscleGroupName: string; hardSets: number; tonnageKg: number }
+    >();
+    let nextVirtualId = 1;
+
+    for (const slot of slots) {
+      const workingSets = (setsBySlot[slot.slotKey] ?? []).filter((s) =>
+        isWorkingSetType(s.setType)
+      );
+      if (workingSets.length === 0) continue;
+      const mgName = slot.muscleGroupName || 'Sonstige';
+      const tonnage = workingSets.reduce(
+        (acc, s) => acc + (s.loadKg + s.addedWeightKg) * s.repsFull,
+        0
+      );
+      const existing = map.get(mgName);
+      if (existing) {
+        existing.hardSets += workingSets.length;
+        existing.tonnageKg += tonnage;
+      } else {
+        const matchedMg = muscleGroups.find((m) => m.name === mgName);
+        map.set(mgName, {
+          muscleGroupId: matchedMg?.id ?? nextVirtualId++,
+          muscleGroupName: mgName,
+          hardSets: workingSets.length,
+          tonnageKg: tonnage,
+        });
+      }
+    }
+
+    const list = Array.from(map.values()).sort(
+      (a, b) => b.hardSets - a.hardSets || b.tonnageKg - a.tonnageKg
+    );
+    const total = list.reduce((sum, it) => sum + it.hardSets, 0);
+    return list.map((it) => ({
+      ...it,
+      tonnageKg: Number(it.tonnageKg.toFixed(1)),
+      sharePercent: total > 0 ? Math.round((it.hardSets / total) * 100) : 0,
+    }));
+  }, [slots, setsBySlot, muscleGroups]);
+
+  // Nächste offene Übung ermitteln (für „Weiter zur nächsten Übung“)
+  const nextPendingSlot = useMemo(() => {
+    if (slots.length === 0 || activeSlotIdx < 0) return null;
+    for (let i = activeSlotIdx + 1; i < slots.length; i += 1) {
+      const s = slots[i];
+      const done = (setsBySlot[s.slotKey] ?? []).filter((st) =>
+        isWorkingSetType(st.setType)
+      ).length;
+      if (done < s.targetSets) return s;
+    }
+    if (activeSlotIdx + 1 < slots.length) {
+      return slots[activeSlotIdx + 1];
+    }
+    for (let i = 0; i < activeSlotIdx; i += 1) {
+      const s = slots[i];
+      const done = (setsBySlot[s.slotKey] ?? []).filter((st) =>
+        isWorkingSetType(st.setType)
+      ).length;
+      if (done < s.targetSets) return s;
+    }
+    return null;
+  }, [slots, activeSlotIdx, setsBySlot]);
 
   // Overlays: Übung tauschen / hinzufügen
   if (pickerMode !== 'none') {
@@ -643,7 +901,7 @@ export function ActiveWorkoutView({
     );
   }
 
-  // Overlay: Workout abschließen
+  // Overlay: Workout abschließen (inkl. Gelb->Dunkelrot Muskelgruppen-Heatmap!)
   if (finishOpen) {
     return (
       <FinishWorkoutSheet
@@ -654,6 +912,7 @@ export function ActiveWorkoutView({
         loggedSetCount={allLoggedSets.length}
         workingSetCount={totalWorkingSets}
         totalVolumeKg={totalVolumeKg}
+        muscleVolumeItems={muscleVolumeItems}
         onConfirmFinish={async ({ title, rating, notes }) => {
           await finishWorkoutSession({
             workoutId: workout.id,
@@ -714,10 +973,31 @@ export function ActiveWorkoutView({
       })
     : null;
 
+  const isTargetReachedForActive =
+    Boolean(activeSlot) &&
+    activeSlot!.targetSets > 0 &&
+    nextWorkingIndex >= activeSlot!.targetSets;
+  const showCompletionGate =
+    isTargetReachedForActive &&
+    editingSetId === null &&
+    !extraSetUnlockedBySlot[resolvedActiveKey];
+
+  const completedExercisesCount = slots.filter((s) => {
+    const working = (setsBySlot[s.slotKey] ?? []).filter((st) =>
+      isWorkingSetType(st.setType)
+    ).length;
+    return s.targetSets > 0 && working >= s.targetSets;
+  }).length;
+
   return (
-    <div className="flex flex-col gap-3 bg-oled px-[var(--spacing-screen-x)] pt-3 pb-6">
-      {/* Kopf: Trainingsname + Abschließen */}
-      <header className="space-y-2">
+    <div
+      className="flex flex-col gap-3 bg-transparent px-[var(--spacing-screen-x)] pt-3 pb-8"
+      onPointerMove={handleReorderPointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+    >
+      {/* Kompakter Kopf: Trainingsname + Fortschritt (keine oberen Übungs-Tabs!) */}
+      <header className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           {editingTitle ? (
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -746,10 +1026,12 @@ export function ActiveWorkoutView({
               onClick={() => setEditingTitle(true)}
               className="flex min-h-[40px] min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-ink-secondary hover:text-ink"
             >
-              <span className="truncate text-ink">{workoutTitle}</span>
+              <span className="truncate font-display text-base font-bold text-white">
+                {workoutTitle}
+              </span>
               <span className="text-ink-muted">·</span>
               <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
-                {formatIsoDateDe(workout.workoutDate)}
+                {completedExercisesCount}/{slots.length} Übungen
               </span>
               <Pencil size={12} className="shrink-0 text-accent-secondary" />
             </button>
@@ -758,69 +1040,82 @@ export function ActiveWorkoutView({
           <button
             type="button"
             onClick={() => setFinishOpen(true)}
-            className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
+            className="flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
           >
             <Flag size={14} aria-hidden="true" />
             <span>Beenden</span>
           </button>
         </div>
 
-        {/* Übungs-Reihenfolge-Leiste + Tauschen / + Übung */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {slots.map((slot, idx) => {
-            const loggedWorking = (setsBySlot[slot.slotKey] ?? []).filter((s) =>
-              isWorkingSetType(s.setType)
-            ).length;
-            const done = loggedWorking >= slot.targetSets;
-            const active = idx === activeSlotIdx;
-            return (
-              <button
-                key={slot.slotKey}
-                type="button"
-                onClick={() => setActiveSlotIdx(idx)}
-                className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2.5 text-xs font-semibold transition-colors ${
-                  active
-                    ? 'border-[var(--color-accent-border)] bg-accent text-ink-on-accent'
-                    : done
-                      ? 'border-hairline bg-surface text-headline'
-                      : 'border-hairline bg-surface-elevated text-ink-secondary'
-                }`}
-              >
-                <span className="font-mono tabular-nums">{idx + 1}.</span>
-                <span className="max-w-[110px] truncate">
-                  {slot.exerciseDisplayName}
-                </span>
-                <span
-                  className={`font-mono text-[10px] tabular-nums ${
-                    active ? 'text-ink-on-accent/80' : 'text-ink-muted'
-                  }`}
-                >
-                  {loggedWorking}/{slot.targetSets}
-                </span>
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => setPickerMode('add')}
-            className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-[var(--radius-sm)] border border-dashed border-hairline bg-surface px-2.5 text-xs font-semibold text-accent hover:border-[var(--color-accent-border)]"
-          >
-            <Plus size={14} aria-hidden="true" />
-            <span>Übung</span>
-          </button>
-        </div>
+        {slots.length > 1 && (
+          <p className="text-[11px] text-ink-muted">
+            Nach unten scrollen für die nächste Übung · Karte gedrückt halten oder
+            Griff ziehen zum Verschieben
+          </p>
+        )}
       </header>
 
-      {/* Falls Freies Workout noch leer ist */}
-      {!activeSlot ? (
+      {/* Kompakte Pausen-Stoppuhr (läuft automatisch nach jedem Satz hoch, kein Limit) */}
+      <AppCard className="px-3.5 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                timerRunning
+                  ? 'bg-accent-soft text-accent'
+                  : 'bg-surface-elevated text-ink-muted'
+              }`}
+            >
+              <Timer size={17} aria-hidden="true" />
+            </span>
+            <div>
+              <p className="text-[11px] font-medium text-ink-muted">
+                Pausen-Stoppuhr · {timerRunning ? 'läuft nach Gefühl' : 'bereit'}
+              </p>
+              <p
+                className={`font-mono text-xl font-bold leading-tight tabular-nums ${
+                  timerRunning ? 'text-accent' : 'text-white'
+                }`}
+              >
+                {formatRestClock(restElapsedSeconds)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setTimerRunning(false);
+                setRestElapsedSeconds(0);
+              }}
+              aria-label="Stoppuhr auf 00:00 zurücksetzen"
+              className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-[12px] border border-hairline bg-surface-elevated text-ink-secondary hover:text-white"
+            >
+              <RotateCcw size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setTimerRunning((prev) => !prev)}
+              aria-label={
+                timerRunning ? 'Stoppuhr pausieren' : 'Stoppuhr starten'
+              }
+              className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-[12px] border border-[var(--color-accent-border)] bg-accent-soft text-accent hover:bg-accent hover:text-ink-on-accent"
+            >
+              {timerRunning ? <Pause size={17} /> : <Play size={17} />}
+            </button>
+          </div>
+        </div>
+      </AppCard>
+
+      {/* Vertikale schwebende Übungs-Karten in Trainingsreihenfolge */}
+      {slots.length === 0 ? (
         <AppCard className="space-y-3">
           <p className="text-sm font-semibold text-ink">
             Noch keine Übung im Workout
           </p>
           <p className="text-xs text-ink-secondary">
-            Füge deine erste Übung aus dem 3-Tap-Katalog hinzu, um Sätze zu
-            loggen.
+            Füge deine erste Übung aus dem Katalog hinzu, um Sätze zu loggen.
           </p>
           <button
             type="button"
@@ -832,716 +1127,900 @@ export function ActiveWorkoutView({
           </button>
         </AppCard>
       ) : (
-        <>
-          {/* Aktuelle Übung: Muskel-Grafik, Titel, Zielbereich (ohne starre Pausenvorgabe), Tauschen */}
-          <div>
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <MuscleGroupIllustration
-                  muscleName={activeSlot.muscleGroupName}
-                  size="sm"
-                />
-                <div className="min-w-0">
-                  <p className="text-[11px] font-medium text-ink-muted">
-                    {activeSlot.muscleGroupName} · Übung {activeSlotIdx + 1} von{' '}
-                    {slots.length}
-                  </p>
-                  <h1 className="mt-0.5 font-display text-2xl font-bold leading-tight tracking-wide text-headline">
-                    {activeSlot.exerciseDisplayName}
-                  </h1>
-                  <p className="mt-1 font-mono text-xs font-semibold text-accent-secondary tabular-nums">
-                    {activeSlot.targetSets} Sätze ·{' '}
-                    {formatRepTargetSummary(
-                      activeSlot.repMin,
-                      activeSlot.repMax,
-                      activeSlot.setScheme
-                    )}
-                  </p>
-                </div>
-              </div>
+        <div className="flex flex-col gap-3">
+          {slots.map((slot, idx) => {
+            const slotSets = setsBySlot[slot.slotKey] ?? [];
+            const slotWorkingCount = slotSets.filter((s) =>
+              isWorkingSetType(s.setType)
+            ).length;
+            const slotDone =
+              slot.targetSets > 0 && slotWorkingCount >= slot.targetSets;
+            const isActive = slot.slotKey === resolvedActiveKey;
+            const isDragging = draggingSlotKey === slot.slotKey;
 
-              <button
-                type="button"
-                onClick={() => setPickerMode('swap')}
-                className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-xs font-semibold text-ink-secondary hover:text-ink"
+            return (
+              <article
+                key={slot.slotKey}
+                ref={(el) => {
+                  if (el) cardRefs.current.set(slot.slotKey, el);
+                  else cardRefs.current.delete(slot.slotKey);
+                }}
+                className={`scroll-mt-3 rounded-[20px] border transition-all duration-150 ${
+                  isDragging
+                    ? 'z-20 scale-[1.015] border-accent bg-surface-elevated shadow-[0_14px_40px_rgba(0,0,0,0.75)] ring-2 ring-accent/60'
+                    : isActive
+                      ? 'border-white/15 bg-surface shadow-[0_8px_28px_rgba(0,0,0,0.45)]'
+                      : slotDone
+                        ? 'border-white/[0.06] bg-surface/75'
+                        : 'border-white/[0.08] bg-surface'
+                }`}
               >
-                <ArrowLeftRight size={13} aria-hidden="true" />
-                <span>Tauschen</span>
-              </button>
-            </div>
-
-            {/* Ausführungshinweis & Video-Link (Browser-Intent / externer Link) */}
-            {(activeSlot.cues || safeVideoHref || editingVideoUrl) && (
-              <div className="mt-2 rounded-[var(--radius-sm)] border border-hairline bg-surface px-3 py-2 text-xs">
-                {activeSlot.cues && (
-                  <p className="leading-relaxed text-ink-secondary">
-                    {activeSlot.cues}
-                  </p>
-                )}
-                {safeVideoHref && !editingVideoUrl && (
-                  <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <a
-                      href={safeVideoHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[40px] items-center gap-1.5 font-semibold text-accent hover:underline"
-                    >
-                      <ExternalLink size={14} aria-hidden="true" />
-                      <span>Ausführungs-Video im Browser öffnen</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => setEditingVideoUrl(true)}
-                      className="min-h-[40px] px-2 text-[11px] text-ink-muted hover:text-ink"
-                    >
-                      Ändern
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {!safeVideoHref && !editingVideoUrl && (
-              <button
-                type="button"
-                onClick={() => setEditingVideoUrl(true)}
-                className="mt-1 inline-flex min-h-[36px] items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-accent"
-              >
-                <Link2 size={12} aria-hidden="true" />
-                <span>Video-Link hinterlegen</span>
-              </button>
-            )}
-
-            {editingVideoUrl && (
-              <div className="mt-2 flex items-center gap-1.5">
-                <input
-                  type="url"
-                  value={draftVideoUrl}
-                  onChange={(e) => setDraftVideoUrl(e.target.value)}
-                  placeholder="https://youtube.com/…"
-                  className="min-h-[44px] min-w-0 flex-1 rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2.5 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleSaveVideoUrl()}
-                  className="min-h-[44px] rounded-[var(--radius-sm)] bg-accent px-3 text-xs font-bold text-ink-on-accent"
+                {/* Schwebender Karten-Kopf (Antippen öffnet Karte, Griff/Long-Press verschiebt) */}
+                <div
+                  onPointerDown={(e) => handleHeaderPointerDown(slot.slotKey, e)}
+                  className="flex items-center gap-2.5 px-3 py-3 select-none"
                 >
-                  OK
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingVideoUrl(false)}
-                  className="min-h-[44px] rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-xs text-ink-muted"
-                >
-                  ✕
-                </button>
-              </div>
-            )}
-          </div>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => handleGripPointerDown(slot.slotKey, e)}
+                    aria-label={`${slot.exerciseDisplayName} verschieben`}
+                    className="flex min-h-[44px] min-w-[32px] shrink-0 cursor-grab touch-none items-center justify-center rounded-[10px] text-ink-muted hover:bg-surface-elevated hover:text-white active:cursor-grabbing"
+                  >
+                    <GripVertical size={18} />
+                  </button>
 
-          {/* Progressions-Hinweis (SPEC 3.6: nur Hinweis, keine Automatik) */}
-          {progressionHint && (
-            <AppCard className="border-[var(--color-accent-border)] bg-accent-soft p-3">
-              <div className="flex items-start gap-2">
-                <TrendingUp
-                  size={17}
-                  className="mt-0.5 shrink-0 text-accent"
-                  aria-hidden="true"
-                />
-                <p className="text-xs font-semibold leading-snug text-ink">
-                  {progressionHint}
-                </p>
-              </div>
-            </AppCard>
-          )}
-
-          {/* Setup & Geräte-Parameter (echte SQLite-Versionierung direkt im Training!) */}
-          <AppCard className="overflow-hidden p-0">
-            <button
-              type="button"
-              onClick={() => setSetupPanelOpen((prev) => !prev)}
-              aria-expanded={setupPanelOpen}
-              className="flex min-h-[var(--spacing-touch)] w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-surface-elevated"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <SlidersHorizontal
-                  size={15}
-                  className="shrink-0 text-accent"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0">
-                  <span className="block truncate text-xs font-semibold text-ink">
-                    {setupSummaryParts.join(' · ')}
-                  </span>
-                  <span className="block truncate text-[11px] text-ink-muted">
-                    {linkedMachine
-                      ? `${linkedMachine.name}${
-                          linkedMachine.loadType === 'plate_loaded'
-                            ? ` · Plate (${labelPlateEntryMode(
-                                linkedMachine.plateEntryMode
-                              )})`
-                            : linkedMachine.loadType
-                              ? ` · ${labelLoadType(linkedMachine.loadType)}`
-                              : ''
-                        }`
-                      : 'Sitzhöhe & Parameter anzeigen / versioniert ändern'}
-                  </span>
-                </div>
-              </div>
-              {setupPanelOpen ? (
-                <ChevronUp size={18} className="shrink-0 text-accent" />
-              ) : (
-                <ChevronDown size={18} className="shrink-0 text-accent" />
-              )}
-            </button>
-
-            {setupPanelOpen && activeSetup && (
-              <div className="space-y-2.5 border-t border-[var(--color-divider)] px-3.5 py-3">
-                {/* Setup-Auswahl, falls Übung mehrere Setups hat */}
-                {setupGroups.length > 1 && !editingSetupParams && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {setupGroups.map((g) => (
-                      <button
-                        key={g.rootId}
-                        type="button"
-                        onClick={() =>
-                          setSelectedSetupIdBySlot((prev) => ({
-                            ...prev,
-                            [activeSlot.slotKey]: g.active.id,
-                          }))
-                        }
-                        className={`min-h-[38px] rounded-[var(--radius-sm)] border px-2.5 text-xs font-semibold ${
-                          g.active.id === activeSetup.id
-                            ? 'border-[var(--color-accent-border)] bg-accent-soft text-accent'
-                            : 'border-hairline bg-surface-elevated text-ink-secondary'
-                        }`}
-                      >
-                        {g.active.setupLabel ?? 'Standard-Setup'} (v
-                        {g.active.version})
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {editingSetupParams ? (
-                  <>
-                    <p className="text-[11px] text-ink-secondary">
-                      Speichern legt{' '}
-                      <strong className="font-mono text-ink">
-                        v{activeSetup.version + 1}
-                      </strong>{' '}
-                      in SQLite an · v{activeSetup.version} bleibt archiviert.
-                    </p>
-                    <div className="space-y-2.5">
-                      {visibleSetupFields.map((meta) => (
-                        <OptionalFieldInput
-                          key={meta.key}
-                          id={`active-setup-${meta.key}`}
-                          label={meta.label}
-                          placeholder={meta.placeholder}
-                          value={draftSetupFields[meta.key]}
-                          onChange={(next) =>
-                            setDraftSetupFields((prev) => ({
-                              ...prev,
-                              [meta.key]: next,
-                            }))
-                          }
-                        />
-                      ))}
-                    </div>
-                    {hiddenSetupCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllSetupFields((prev) => !prev)}
-                        className="flex min-h-[var(--spacing-touch)] w-full items-center justify-center rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-secondary"
-                      >
-                        {showAllSetupFields
-                          ? 'Nur aktive Felder anzeigen'
-                          : `Alle 6 Parameter anzeigen (+${hiddenSetupCount})`}
-                      </button>
-                    )}
-                    <div className="grid grid-cols-[1fr_2fr] gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setEditingSetupParams(false)}
-                        className="min-h-[var(--spacing-touch)] rounded-[var(--radius-sm)] border border-hairline bg-surface text-xs font-semibold text-ink-secondary"
-                      >
-                        Abbrechen
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveSetupVersion()}
-                        className="min-h-[var(--spacing-touch)] rounded-[var(--radius-sm)] bg-accent px-3 text-xs font-bold text-ink-on-accent"
-                      >
-                        Als v{activeSetup.version + 1} speichern
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="divide-y divide-[var(--color-divider)] rounded-[var(--radius-sm)] border border-hairline bg-oled px-3 py-1">
-                      {visibleSetupFields.map((meta) => (
-                        <OptionalFieldDisplay
-                          key={meta.key}
-                          label={meta.label}
-                          value={getSetupFieldValue(activeSetup, meta.key)}
-                        />
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={startEditingSetup}
-                      className="flex min-h-[var(--spacing-touch)] w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
-                    >
-                      <GitBranch size={14} aria-hidden="true" />
-                      <span>
-                        Sitzhöhe &amp; Parameter ändern (v
-                        {activeSetup.version + 1})
-                      </span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </AppCard>
-
-          {/* Vorwoche ausklappbar (letzte 2 Einheiten derselben Übung / desselben Setups) */}
-          <AppCard className="overflow-hidden p-0">
-            <button
-              type="button"
-              onClick={() => setPrevExpanded((prev) => !prev)}
-              aria-expanded={prevExpanded}
-              className="flex min-h-[var(--spacing-touch)] w-full items-center justify-between gap-2 px-3.5 text-left transition-colors hover:bg-surface-elevated"
-            >
-              <span className="truncate text-xs font-semibold text-ink">
-                Vorwoche (letzte 2 Einheiten) ·{' '}
-                {prevSessions.length > 0
-                  ? formatIsoDateDe(prevSessions[0].workoutDate)
-                  : 'Noch keine Historie'}
-              </span>
-              {prevExpanded ? (
-                <ChevronUp
-                  size={18}
-                  className="shrink-0 text-accent-secondary"
-                />
-              ) : (
-                <ChevronDown
-                  size={18}
-                  className="shrink-0 text-accent-secondary"
-                />
-              )}
-            </button>
-
-            {prevExpanded && (
-              <div className="space-y-2 border-t border-[var(--color-divider)] px-3.5 py-3">
-                {prevSessions.length === 0 ? (
-                  <p className="text-xs text-ink-muted">
-                    Nach deiner ersten abgeschlossenen Einheit mit dieser Übung
-                    erscheinen hier automatisch die letzten 2 Einheiten zum
-                    direkten Vergleich.
-                  </p>
-                ) : (
-                  prevSessions.map((session) => (
-                    <div
-                      key={session.workoutId}
-                      className="space-y-0.5 rounded-[var(--radius-sm)] bg-oled px-2.5 py-2 text-xs"
-                    >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-mono font-semibold text-accent-secondary tabular-nums">
-                          {formatIsoDateDe(session.workoutDate)}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!draggingSlotKeyRef.current) {
+                        setActiveSlotKey(slot.slotKey);
+                      }
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <MuscleGroupIllustration
+                      muscleName={slot.muscleGroupName}
+                      size="xs"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                        <span className="font-mono font-semibold tabular-nums">
+                          {idx + 1}.
                         </span>
-                        <span className="truncate text-[11px] text-ink-muted">
-                          {session.workoutTitle} · v{session.setupVersion}
+                        <span className="truncate">{slot.muscleGroupName}</span>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={`shrink-0 font-mono font-semibold tabular-nums ${
+                            slotDone
+                              ? 'text-[#34D399]'
+                              : isActive
+                                ? 'text-accent'
+                                : 'text-ink-secondary'
+                          }`}
+                        >
+                          {slotWorkingCount}/{slot.targetSets} Sätze
                         </span>
                       </div>
-                      <p className="font-mono text-[11px] leading-relaxed text-ink-secondary tabular-nums">
-                        {session.sets
-                          .map((s) => {
-                            const w =
-                              s.addedWeightKg > 0
-                                ? `${formatWeightDe(s.loadKg)}+${formatDecimalDe(
-                                    s.addedWeightKg,
-                                    1
-                                  )}`
-                                : formatWeightDe(s.loadKg);
-                            const r =
-                              s.repsPartials > 0
-                                ? `${s.repsFull}+${s.repsPartials}p`
-                                : String(s.repsFull);
-                            const eff =
-                              s.effortValue !== null
-                                ? ` (${s.effortType} ${formatDecimalDe(
-                                    s.effortValue,
-                                    1
-                                  )})`
-                                : '';
-                            return `${w} kg × ${r}${eff}`;
-                          })
-                          .join('  ·  ')}
-                      </p>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </AppCard>
-
-          {/* Geloggte Sätze dieser Übung (SetRow aus ui/components) */}
-          {currentSlotSets.length > 0 && (
-            <div className="flex flex-col gap-2">
-              {currentSlotSets.map((s, idx) => {
-                const target = getTargetForSetIndex({
-                  workingSetIndex: idx,
-                  repMin: activeSlot.repMin,
-                  repMax: activeSlot.repMax,
-                  setScheme: activeSlot.setScheme,
-                });
-                const sideLabel =
-                  s.side === 'left'
-                    ? sideInfo.leftLabel
-                    : s.side === 'right'
-                      ? sideInfo.rightLabel
-                      : undefined;
-                const mapped: LoggedSetItem = {
-                  id: s.id,
-                  setOrder: s.setOrder,
-                  setTypeLabel: labelSetType(s.setType),
-                  targetReps: target.label,
-                  loadKg: s.loadKg,
-                  addedWeightKg: s.addedWeightKg,
-                  reps: s.repsFull,
-                  partials: s.repsPartials,
-                  rir: s.effortValue ?? 0,
-                  effortType: s.effortType,
-                  sideLabel,
-                  completed: true,
-                };
-                return (
-                  <div key={s.id} className="flex items-center gap-1.5">
-                    <div className="min-w-0 flex-1">
-                      <SetRow
-                        setItem={mapped}
-                        isActive={editingSetId === s.id}
-                        density="balanced"
-                        onSelect={() => handleSelectLoggedSet(s)}
-                        onToggleComplete={() => handleSelectLoggedSet(s)}
-                      />
-                    </div>
-                    {editingSetId === s.id && (
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteLoggedSet(s.id)}
-                        aria-label={`Satz ${s.setOrder} löschen`}
-                        className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--color-score-1)] bg-surface text-[var(--color-score-1)]"
+                      <h2
+                        className={`mt-0.5 truncate font-display font-bold leading-snug ${
+                          isActive
+                            ? 'text-lg text-white'
+                            : 'text-base text-ink'
+                        }`}
                       >
-                        <Trash2 size={16} />
-                      </button>
+                        {slot.exerciseDisplayName}
+                      </h2>
+                      {!isActive && (
+                        <p className="mt-0.5 truncate font-mono text-[11px] text-ink-muted tabular-nums">
+                          {formatRepTargetSummary(
+                            slot.repMin,
+                            slot.repMax,
+                            slot.setScheme
+                          )}
+                          {slotSets.length > 0 && (
+                            <>
+                              {' · '}
+                              {slotSets
+                                .map((s) => `${formatWeightDe(s.loadKg)}×${s.repsFull}`)
+                                .join(', ')}
+                            </>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+
+                  {isActive ? (
+                    <button
+                      type="button"
+                      onClick={() => setPickerMode('swap')}
+                      className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-[12px] border border-hairline bg-surface-elevated px-2.5 text-xs font-semibold text-ink-secondary hover:text-white"
+                    >
+                      <ArrowLeftRight size={13} aria-hidden="true" />
+                      <span>Tauschen</span>
+                    </button>
+                  ) : slotDone ? (
+                    <span
+                      aria-label="Übung erledigt"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#34D399]/15 text-[#34D399]"
+                    >
+                      <Check size={16} strokeWidth={2.5} />
+                    </span>
+                  ) : (
+                    <ChevronDown
+                      size={18}
+                      className="shrink-0 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+
+                {/* Ausgeklappter aktiver Übungsinhalt */}
+                {isActive && activeSlot && (
+                  <div className="space-y-3 border-t border-[var(--color-divider)] px-3.5 pt-3 pb-3.5">
+                    {/* Ziel-Wdh. & Hinweise / Video */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-mono font-semibold text-accent-secondary tabular-nums">
+                        Plan: {activeSlot.targetSets}{' '}
+                        {setTypeVisible
+                          ? activeSlot.targetSets === 1
+                            ? 'Arbeitssatz'
+                            : 'Arbeitssätze'
+                          : activeSlot.targetSets === 1
+                            ? 'Satz'
+                            : 'Sätze'}{' '}
+                        ·{' '}
+                        {formatRepTargetSummary(
+                          activeSlot.repMin,
+                          activeSlot.repMax,
+                          activeSlot.setScheme
+                        )}
+                      </span>
+                      {!safeVideoHref && !editingVideoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingVideoUrl(true)}
+                          className="inline-flex min-h-[32px] items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-accent"
+                        >
+                          <Link2 size={12} aria-hidden="true" />
+                          <span>Video-Link</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {(activeSlot.cues || safeVideoHref || editingVideoUrl) && (
+                      <div className="rounded-[12px] border border-hairline bg-oled px-3 py-2 text-xs">
+                        {activeSlot.cues && (
+                          <p className="leading-relaxed text-ink-secondary">
+                            {activeSlot.cues}
+                          </p>
+                        )}
+                        {safeVideoHref && !editingVideoUrl && (
+                          <div className="mt-1 flex items-center justify-between gap-2">
+                            <a
+                              href={safeVideoHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-[36px] items-center gap-1.5 font-semibold text-accent hover:underline"
+                            >
+                              <ExternalLink size={14} aria-hidden="true" />
+                              <span>Ausführungs-Video öffnen</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setEditingVideoUrl(true)}
+                              className="min-h-[36px] px-2 text-[11px] text-ink-muted hover:text-ink"
+                            >
+                              Ändern
+                            </button>
+                          </div>
+                        )}
+                        {editingVideoUrl && (
+                          <div className="mt-1.5 flex items-center gap-1.5">
+                            <input
+                              type="url"
+                              value={draftVideoUrl}
+                              onChange={(e) => setDraftVideoUrl(e.target.value)}
+                              placeholder="https://youtube.com/…"
+                              className="min-h-[42px] min-w-0 flex-1 rounded-[10px] border border-hairline bg-surface-elevated px-2.5 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveVideoUrl()}
+                              className="min-h-[42px] rounded-[10px] bg-accent px-3 text-xs font-bold text-ink-on-accent"
+                            >
+                              OK
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingVideoUrl(false)}
+                              className="min-h-[42px] rounded-[10px] border border-hairline bg-surface px-2.5 text-xs text-ink-muted"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Progressions-Hinweis */}
+                    {progressionHint && (
+                      <div className="flex items-start gap-2 rounded-[12px] border border-[var(--color-accent-border)] bg-accent-soft px-3 py-2">
+                        <TrendingUp
+                          size={16}
+                          className="mt-0.5 shrink-0 text-accent"
+                          aria-hidden="true"
+                        />
+                        <p className="text-xs font-semibold leading-snug text-ink">
+                          {progressionHint}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Setup & Vorwoche als kompakte ausklappbare Leisten */}
+                    <div className="space-y-1.5">
+                      <div className="overflow-hidden rounded-[14px] border border-hairline bg-oled">
+                        <button
+                          type="button"
+                          onClick={() => setSetupPanelOpen((prev) => !prev)}
+                          aria-expanded={setupPanelOpen}
+                          className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors hover:bg-surface-elevated"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <SlidersHorizontal
+                              size={14}
+                              className="shrink-0 text-accent"
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0">
+                              <span className="block truncate text-xs font-semibold text-ink">
+                                {setupSummaryParts.join(' · ')}
+                              </span>
+                              {linkedMachine && (
+                                <span className="block truncate text-[11px] text-ink-muted">
+                                  {linkedMachine.name}
+                                  {linkedMachine.loadType === 'plate_loaded'
+                                    ? ` · Plate (${labelPlateEntryMode(
+                                        linkedMachine.plateEntryMode
+                                      )})`
+                                    : linkedMachine.loadType
+                                      ? ` · ${labelLoadType(linkedMachine.loadType)}`
+                                      : ''}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {setupPanelOpen ? (
+                            <ChevronUp size={16} className="shrink-0 text-accent" />
+                          ) : (
+                            <ChevronDown size={16} className="shrink-0 text-ink-muted" />
+                          )}
+                        </button>
+
+                        {setupPanelOpen && activeSetup && (
+                          <div className="space-y-2.5 border-t border-[var(--color-divider)] px-3 py-2.5">
+                            {setupGroups.length > 1 && !editingSetupParams && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {setupGroups.map((g) => (
+                                  <button
+                                    key={g.rootId}
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedSetupIdBySlot((prev) => ({
+                                        ...prev,
+                                        [activeSlot.slotKey]: g.active.id,
+                                      }))
+                                    }
+                                    className={`min-h-[36px] rounded-[10px] border px-2.5 text-xs font-semibold ${
+                                      g.active.id === activeSetup.id
+                                        ? 'border-[var(--color-accent-border)] bg-accent-soft text-accent'
+                                        : 'border-hairline bg-surface-elevated text-ink-secondary'
+                                    }`}
+                                  >
+                                    {g.active.setupLabel ?? 'Standard-Setup'} (v
+                                    {g.active.version})
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            {editingSetupParams ? (
+                              <>
+                                <p className="text-[11px] text-ink-secondary">
+                                  Speichern legt{' '}
+                                  <strong className="font-mono text-ink">
+                                    v{activeSetup.version + 1}
+                                  </strong>{' '}
+                                  an · v{activeSetup.version} bleibt archiviert.
+                                </p>
+                                <div className="space-y-2">
+                                  {visibleSetupFields.map((meta) => (
+                                    <OptionalFieldInput
+                                      key={meta.key}
+                                      id={`active-setup-${meta.key}`}
+                                      label={meta.label}
+                                      placeholder={meta.placeholder}
+                                      value={draftSetupFields[meta.key]}
+                                      onChange={(next) =>
+                                        setDraftSetupFields((prev) => ({
+                                          ...prev,
+                                          [meta.key]: next,
+                                        }))
+                                      }
+                                    />
+                                  ))}
+                                </div>
+                                {hiddenSetupCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setShowAllSetupFields((prev) => !prev)
+                                    }
+                                    className="flex min-h-[40px] w-full items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-secondary"
+                                  >
+                                    {showAllSetupFields
+                                      ? 'Nur aktive Felder anzeigen'
+                                      : `Alle 6 Parameter anzeigen (+${hiddenSetupCount})`}
+                                  </button>
+                                )}
+                                <div className="grid grid-cols-[1fr_2fr] gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingSetupParams(false)}
+                                    className="min-h-[44px] rounded-[10px] border border-hairline bg-surface text-xs font-semibold text-ink-secondary"
+                                  >
+                                    Abbrechen
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveSetupVersion()}
+                                    className="min-h-[44px] rounded-[10px] bg-accent px-3 text-xs font-bold text-ink-on-accent"
+                                  >
+                                    Als v{activeSetup.version + 1} speichern
+                                  </button>
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="divide-y divide-[var(--color-divider)] rounded-[10px] border border-hairline bg-surface px-3 py-1">
+                                  {visibleSetupFields.map((meta) => (
+                                    <OptionalFieldDisplay
+                                      key={meta.key}
+                                      label={meta.label}
+                                      value={getSetupFieldValue(activeSetup, meta.key)}
+                                    />
+                                  ))}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={startEditingSetup}
+                                  className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-[10px] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
+                                >
+                                  <GitBranch size={14} aria-hidden="true" />
+                                  <span>
+                                    Sitzhöhe &amp; Parameter ändern (v
+                                    {activeSetup.version + 1})
+                                  </span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="overflow-hidden rounded-[14px] border border-hairline bg-oled">
+                        <button
+                          type="button"
+                          onClick={() => setPrevExpanded((prev) => !prev)}
+                          aria-expanded={prevExpanded}
+                          className="flex min-h-[42px] w-full items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-surface-elevated"
+                        >
+                          <span className="truncate text-xs font-semibold text-ink-secondary">
+                            Vorwoche (letzte 2 Einheiten) ·{' '}
+                            {prevSessions.length > 0
+                              ? formatIsoDateDe(prevSessions[0].workoutDate)
+                              : 'Keine Historie'}
+                          </span>
+                          {prevExpanded ? (
+                            <ChevronUp size={16} className="shrink-0 text-accent" />
+                          ) : (
+                            <ChevronDown size={16} className="shrink-0 text-ink-muted" />
+                          )}
+                        </button>
+
+                        {prevExpanded && (
+                          <div className="space-y-2 border-t border-[var(--color-divider)] px-3 py-2.5">
+                            {prevSessions.length === 0 ? (
+                              <p className="text-xs text-ink-muted">
+                                Nach deiner ersten abgeschlossenen Einheit mit dieser
+                                Übung erscheinen hier die letzten 2 Einheiten.
+                              </p>
+                            ) : (
+                              prevSessions.map((session) => (
+                                <div
+                                  key={session.workoutId}
+                                  className="space-y-0.5 rounded-[10px] bg-surface px-2.5 py-2 text-xs"
+                                >
+                                  <div className="flex items-baseline justify-between gap-2">
+                                    <span className="font-mono font-semibold text-accent-secondary tabular-nums">
+                                      {formatIsoDateDe(session.workoutDate)}
+                                    </span>
+                                    <span className="truncate text-[11px] text-ink-muted">
+                                      {session.workoutTitle} · v{session.setupVersion}
+                                    </span>
+                                  </div>
+                                  <p className="font-mono text-[11px] leading-relaxed text-ink-secondary tabular-nums">
+                                    {session.sets
+                                      .map((s) => {
+                                        const w =
+                                          s.addedWeightKg > 0
+                                            ? `${formatWeightDe(s.loadKg)}+${formatDecimalDe(
+                                                s.addedWeightKg,
+                                                1
+                                              )}`
+                                            : formatWeightDe(s.loadKg);
+                                        const r =
+                                          s.repsPartials > 0
+                                            ? `${s.repsFull}+${s.repsPartials}p`
+                                            : String(s.repsFull);
+                                        const eff =
+                                          effortVisible && s.effortValue !== null
+                                            ? ` (${s.effortType} ${formatDecimalDe(
+                                                s.effortValue,
+                                                1
+                                              )})`
+                                            : '';
+                                        return `${w} kg × ${r}${eff}`;
+                                      })
+                                      .join('  ·  ')}
+                                  </p>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Geloggte Sätze dieser Übung */}
+                    {currentSlotSets.length > 0 && (
+                      <div className="flex flex-col gap-1.5">
+                        {currentSlotSets.map((s, sIdx) => {
+                          const target = getTargetForSetIndex({
+                            workingSetIndex: sIdx,
+                            repMin: activeSlot.repMin,
+                            repMax: activeSlot.repMax,
+                            setScheme: activeSlot.setScheme,
+                          });
+                          const sideLabel =
+                            s.side === 'left'
+                              ? sideInfo.leftLabel
+                              : s.side === 'right'
+                                ? sideInfo.rightLabel
+                                : undefined;
+                          const mapped: LoggedSetItem = {
+                            id: s.id,
+                            setOrder: s.setOrder,
+                            setTypeLabel: labelSetType(s.setType),
+                            targetReps: target.label,
+                            loadKg: s.loadKg,
+                            addedWeightKg: s.addedWeightKg,
+                            reps: s.repsFull,
+                            partials: s.repsPartials,
+                            rir: s.effortValue,
+                            effortType: s.effortType,
+                            sideLabel,
+                            completed: true,
+                          };
+                          return (
+                            <div key={s.id} className="flex items-center gap-1.5">
+                              <div className="min-w-0 flex-1">
+                                <SetRow
+                                  setItem={mapped}
+                                  isActive={editingSetId === s.id}
+                                  density="balanced"
+                                  showEffort={effortVisible}
+                                  showSetType={setTypeVisible}
+                                  onSelect={() => handleSelectLoggedSet(s)}
+                                  onToggleComplete={() => handleSelectLoggedSet(s)}
+                                />
+                              </div>
+                              {editingSetId === s.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteLoggedSet(s.id)}
+                                  aria-label={`Satz ${s.setOrder} löschen`}
+                                  className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--color-score-1)] bg-surface text-[var(--color-score-1)]"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* ENTWEDER: Plan-Ziel erreicht -> Weiter zur nächsten Übung oder Zusatzsatz */}
+                    {showCompletionGate ? (
+                      <div className="space-y-2.5 rounded-[16px] border border-[#34D399]/30 bg-[#34D399]/[0.07] p-3.5">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2
+                            size={18}
+                            className="shrink-0 text-[#34D399]"
+                            aria-hidden="true"
+                          />
+                          <div>
+                            <p className="text-sm font-bold text-white">
+                              Geplante Sätze abgeschlossen ({nextWorkingIndex}/
+                              {activeSlot.targetSets})
+                            </p>
+                            <p className="text-[11px] text-ink-secondary">
+                              Satz antippen zum Bearbeiten oder direkt weiter zur
+                              nächsten Übung.
+                            </p>
+                          </div>
+                        </div>
+
+                        {nextPendingSlot ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              activateAndScrollToSlot(nextPendingSlot.slotKey)
+                            }
+                            className="flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-accent px-4 text-sm font-bold text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform active:scale-[0.98]"
+                          >
+                            <span className="truncate">
+                              Weiter: {nextPendingSlot.exerciseDisplayName}
+                            </span>
+                            <ArrowRight size={17} className="shrink-0" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setFinishOpen(true)}
+                            className="flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-accent px-4 text-sm font-bold text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform active:scale-[0.98]"
+                          >
+                            <Flag size={16} aria-hidden="true" />
+                            <span>Workout abschließen</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExtraSetUnlockedBySlot((prev) => ({
+                              ...prev,
+                              [activeSlot.slotKey]: true,
+                            }))
+                          }
+                          className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-[12px] border border-hairline bg-surface px-3 text-xs font-semibold text-ink-secondary hover:text-white"
+                        >
+                          <Plus size={14} aria-hidden="true" />
+                          <span>Zusatzsatz hinzufügen</span>
+                        </button>
+                      </div>
+                    ) : (
+                      /* ODER: Satz-Eingabe per Scroll-Rad */
+                      <div className="space-y-3 rounded-[16px] border border-white/[0.06] bg-oled p-3">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <h3 className="text-sm font-semibold text-ink">
+                            {editingSetId !== null
+                              ? 'Ausgewählten Satz bearbeiten'
+                              : isTargetReachedForActive
+                                ? setTypeVisible
+                                  ? `Zusatzsatz · ${labelSetType(setType)}`
+                                  : `Satz ${nextWorkingIndex + 1} (Zusatz)`
+                                : !setTypeVisible
+                                  ? `Satz ${nextWorkingIndex + 1} von ${activeSlot.targetSets}`
+                                  : isWorkingSetType(setType)
+                                    ? `Satz ${nextWorkingIndex + 1} von ${activeSlot.targetSets} · ${labelSetType(
+                                        setType
+                                      )}`
+                                    : `${labelSetType(setType)}`}
+                          </h3>
+                          <span className="font-mono text-xs text-ink-muted tabular-nums">
+                            Ziel {currentTarget?.label ?? 'frei'} Wdh.
+                          </span>
+                        </div>
+
+                        {/* Satztyp-Wahl (nur sichtbar, wenn Satztypen in Einstellungen aktiv) */}
+                        {setTypeVisible && (
+                          <div className="grid grid-cols-5 gap-1">
+                            {SET_TYPE_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => setSetType(opt.value)}
+                                className={`min-h-[38px] rounded-[10px] border px-1 text-[11px] font-semibold transition-colors ${
+                                  setType === opt.value
+                                    ? 'border-[var(--color-accent-border)] bg-accent-soft text-accent'
+                                    : 'border-hairline bg-surface-elevated text-ink-muted hover:text-ink'
+                                }`}
+                              >
+                                {opt.shortLabel}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Seite bei unilateralem Setup */}
+                        {sideInfo.isUnilateral && (
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSide('left')}
+                              className={`min-h-[42px] rounded-[10px] border px-2 text-xs font-bold ${
+                                side === 'left'
+                                  ? 'border-[var(--color-accent-border)] bg-accent text-ink-on-accent'
+                                  : 'border-hairline bg-surface-elevated text-ink-secondary'
+                              }`}
+                            >
+                              {sideInfo.leftLabel}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSide('right')}
+                              className={`min-h-[42px] rounded-[10px] border px-2 text-xs font-bold ${
+                                side === 'right'
+                                  ? 'border-[var(--color-accent-border)] bg-accent text-ink-on-accent'
+                                  : 'border-hairline bg-surface-elevated text-ink-secondary'
+                              }`}
+                            >
+                              {sideInfo.rightLabel}
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Direktvergleich: Letztes Mal + Scheibenrechner */}
+                        <div className="flex items-center justify-between gap-2 rounded-[10px] bg-surface px-2.5 py-2">
+                          <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                            <History
+                              size={13}
+                              className="shrink-0 text-accent-secondary"
+                              aria-hidden="true"
+                            />
+                            {(() => {
+                              const prevWorking = prevSessions[0]?.sets.filter((s) =>
+                                isWorkingSetType(s.setType)
+                              );
+                              const refSet =
+                                prevWorking?.[nextWorkingIndex] ??
+                                prevWorking?.[0] ??
+                                null;
+                              if (!refSet) {
+                                return (
+                                  <span className="truncate text-ink-muted">
+                                    Letztes Mal: noch kein Satz
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="truncate font-mono font-semibold text-ink-secondary tabular-nums">
+                                  Letztes Mal: {formatWeightDe(refSet.loadKg)} kg ×{' '}
+                                  {refSet.repsFull}
+                                  {effortVisible && refSet.effortValue !== null
+                                    ? ` (${refSet.effortType} ${formatDecimalDe(
+                                        refSet.effortValue,
+                                        1
+                                      )})`
+                                    : ''}
+                                </span>
+                              );
+                            })()}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setPlateCalcOpen(true)}
+                            className="flex min-h-[34px] shrink-0 items-center gap-1 rounded-[8px] border border-[var(--color-accent-border)] bg-accent-soft px-2 text-[11px] font-bold text-accent hover:bg-accent hover:text-white"
+                          >
+                            <Disc3 size={13} aria-hidden="true" />
+                            <span>Scheiben</span>
+                          </button>
+                        </div>
+
+                        {/* 2- oder 3-Spalten Scroll-Rad (RIR/RPE nur wenn aktiviert) */}
+                        <div
+                          className={`grid gap-2 ${
+                            effortVisible ? 'grid-cols-3' : 'grid-cols-2'
+                          }`}
+                        >
+                          <ScrollWheelPicker
+                            label="Gewicht"
+                            unit="kg"
+                            options={WHEEL_WEIGHT_OPTIONS}
+                            value={loadKg}
+                            decimals={1}
+                            onChange={setLoadKg}
+                          />
+                          <ScrollWheelPicker
+                            label="Wdh."
+                            options={WHEEL_REP_OPTIONS}
+                            value={repsFull}
+                            decimals={0}
+                            onChange={setRepsFull}
+                          />
+                          {effortVisible && (
+                            <ScrollWheelPicker
+                              label={effectiveEffort.value}
+                              options={
+                                effectiveEffort.value === 'RPE'
+                                  ? WHEEL_RPE_OPTIONS
+                                  : WHEEL_RIR_OPTIONS
+                              }
+                              value={effortValue}
+                              decimals={1}
+                              onChange={setEffortValue}
+                            />
+                          )}
+                        </div>
+
+                        {/* Schnelltasten: −2,5 / +2,5 kg & −1 / +1 Wdh. */}
+                        <div className="grid grid-cols-4 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLoadKg((prev) =>
+                                Math.max(0, Number((prev - 2.5).toFixed(1)))
+                              )
+                            }
+                            className="min-h-[40px] rounded-[10px] border border-hairline bg-surface-elevated font-mono text-xs font-bold text-ink-secondary hover:text-ink"
+                          >
+                            −2,5 kg
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLoadKg((prev) =>
+                                Math.min(250, Number((prev + 2.5).toFixed(1)))
+                              )
+                            }
+                            className="min-h-[40px] rounded-[10px] border border-[var(--color-accent-border)] bg-accent-soft font-mono text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
+                          >
+                            +2,5 kg
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRepsFull((prev) => Math.max(1, prev - 1))
+                            }
+                            className="min-h-[40px] rounded-[10px] border border-hairline bg-surface-elevated font-mono text-xs font-bold text-ink-secondary hover:text-ink"
+                          >
+                            −1 Wdh.
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRepsFull((prev) => Math.min(30, prev + 1))
+                            }
+                            className="min-h-[40px] rounded-[10px] border border-[var(--color-accent-border)] bg-accent-soft font-mono text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
+                          >
+                            +1 Wdh.
+                          </button>
+                        </div>
+
+                        {/* Extras */}
+                        <button
+                          type="button"
+                          onClick={() => setExtrasExpanded((prev) => !prev)}
+                          className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-[10px] border border-hairline bg-surface px-3 text-xs text-ink-secondary hover:text-ink"
+                        >
+                          <span className="font-mono tabular-nums">
+                            Zusatzgewicht: {formatDecimalDe(addedWeightKg, 2)} kg ·
+                            Partials: {repsPartials}
+                          </span>
+                          {extrasExpanded ? (
+                            <ChevronUp size={15} className="text-accent" />
+                          ) : (
+                            <ChevronDown size={15} className="text-ink-muted" />
+                          )}
+                        </button>
+
+                        {extrasExpanded && (
+                          <div className="space-y-2.5 rounded-[12px] border border-hairline bg-surface p-2.5">
+                            <StepperControl
+                              label="Zusatzgewicht (z. B. Mikro-Scheiben / Gürtel)"
+                              unit="kg"
+                              value={addedWeightKg}
+                              step={1.25}
+                              min={0}
+                              max={100}
+                              decimals={2}
+                              spacious={false}
+                              onChange={setAddedWeightKg}
+                            />
+                            <StepperControl
+                              label="Partials (Teilwiederholungen)"
+                              value={repsPartials}
+                              step={1}
+                              min={0}
+                              max={20}
+                              decimals={0}
+                              spacious={false}
+                              onChange={setRepsPartials}
+                            />
+                            {tempoVisible && (
+                              <input
+                                type="text"
+                                value={tempo}
+                                onChange={(e) => setTempo(e.target.value)}
+                                placeholder="Tempo (z. B. 3-1-1-0)"
+                                className="min-h-[42px] w-full rounded-[10px] border border-hairline bg-surface-elevated px-3 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                              />
+                            )}
+                            {techniqueVisible && (
+                              <input
+                                type="text"
+                                value={intensityTechnique}
+                                onChange={(e) =>
+                                  setIntensityTechnique(e.target.value)
+                                }
+                                placeholder="Intensitätstechnik (z. B. Rest-Pause, Dropset)"
+                                className="min-h-[42px] w-full rounded-[10px] border border-hairline bg-surface-elevated px-3 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                              />
+                            )}
+                          </div>
+                        )}
+
+                        {/* Haupt-CTA: Satz loggen */}
+                        <button
+                          type="button"
+                          disabled={savingSet}
+                          onClick={() => void handleLogOrUpdateSet()}
+                          className="relative flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-center rounded-[var(--radius-control)] bg-accent px-11 text-sm font-bold tracking-wide text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform duration-150 active:scale-[0.98] disabled:opacity-60"
+                        >
+                          <span className="truncate whitespace-nowrap">
+                            {editingSetId !== null
+                              ? 'Änderung am Satz speichern'
+                              : isTargetReachedForActive
+                                ? 'Zusatzsatz loggen'
+                                : !setTypeVisible || isWorkingSetType(setType)
+                                  ? `Satz ${nextWorkingIndex + 1} von ${activeSlot.targetSets} loggen`
+                                  : `${labelSetType(setType)} loggen`}
+                          </span>
+                          <Check
+                            size={18}
+                            strokeWidth={2.75}
+                            className="absolute right-4 shrink-0"
+                          />
+                        </button>
+
+                        {isTargetReachedForActive && editingSetId === null && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExtraSetUnlockedBySlot((prev) => ({
+                                ...prev,
+                                [activeSlot.slotKey]: false,
+                              }))
+                            }
+                            className="min-h-[36px] w-full text-xs font-medium text-ink-muted hover:text-white"
+                          >
+                            Abbrechen
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Satz-Eingabe per Scroll-Rad (Variante C) */}
-          <AppCard className="space-y-3 p-3.5">
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-sm font-semibold text-ink">
-                {editingSetId !== null
-                  ? 'Ausgewählten Satz bearbeiten'
-                  : `Satz #${currentSlotSets.length + 1} · ${labelSetType(
-                      setType
-                    )}`}
-              </h2>
-              <span className="font-mono text-xs text-ink-muted tabular-nums">
-                Ziel {currentTarget?.label ?? 'frei'} Wdh.
-              </span>
-            </div>
-
-            {/* Satztyp-Wahl (Top-Set / Backoff / Arbeit / Feeder / Warmup) */}
-            <div className="grid grid-cols-5 gap-1">
-              {SET_TYPE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setSetType(opt.value)}
-                  className={`min-h-[40px] rounded-[var(--radius-sm)] border px-1 text-[11px] font-semibold transition-colors ${
-                    setType === opt.value
-                      ? 'border-[var(--color-accent-border)] bg-accent-soft text-accent'
-                      : 'border-hairline bg-surface-elevated text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {opt.shortLabel}
-                </button>
-              ))}
-            </div>
-
-            {/* Seite bei unilateralem Setup (SPEC 3.4) */}
-            {sideInfo.isUnilateral && (
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setSide('left')}
-                  className={`min-h-[var(--spacing-touch)] rounded-[var(--radius-sm)] border px-2 text-xs font-bold ${
-                    side === 'left'
-                      ? 'border-[var(--color-accent-border)] bg-accent text-ink-on-accent'
-                      : 'border-hairline bg-surface-elevated text-ink-secondary'
-                  }`}
-                >
-                  {sideInfo.leftLabel}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSide('right')}
-                  className={`min-h-[var(--spacing-touch)] rounded-[var(--radius-sm)] border px-2 text-xs font-bold ${
-                    side === 'right'
-                      ? 'border-[var(--color-accent-border)] bg-accent text-ink-on-accent'
-                      : 'border-hairline bg-surface-elevated text-ink-secondary'
-                  }`}
-                >
-                  {sideInfo.rightLabel}
-                </button>
-              </div>
-            )}
-
-            {/* Kompakter Direktvergleich: Letztes Mal + Scheibenrechner-Button */}
-            <div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-oled px-2.5 py-2">
-              <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
-                <History size={13} className="shrink-0 text-accent-secondary" aria-hidden="true" />
-                {(() => {
-                  const prevWorking = prevSessions[0]?.sets.filter((s) =>
-                    isWorkingSetType(s.setType)
-                  );
-                  const refSet =
-                    prevWorking?.[nextWorkingIndex] ?? prevWorking?.[0] ?? null;
-                  if (!refSet) {
-                    return (
-                      <span className="truncate text-ink-muted">
-                        Letztes Mal: noch kein Satz geloggt
-                      </span>
-                    );
-                  }
-                  return (
-                    <span className="truncate font-mono font-semibold text-ink-secondary tabular-nums">
-                      Letztes Mal: {formatWeightDe(refSet.loadKg)} kg ×{' '}
-                      {refSet.repsFull}
-                      {refSet.effortValue !== null
-                        ? ` (${refSet.effortType} ${formatDecimalDe(
-                            refSet.effortValue,
-                            1
-                          )})`
-                        : ''}
-                    </span>
-                  );
-                })()}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setPlateCalcOpen(true)}
-                className="flex min-h-[34px] shrink-0 items-center gap-1 rounded-[8px] border border-[var(--color-accent-border)] bg-accent-soft px-2 text-[11px] font-bold text-accent hover:bg-accent hover:text-white"
-              >
-                <Disc3 size={13} aria-hidden="true" />
-                <span>Scheiben</span>
-              </button>
-            </div>
-
-            {/* 3-Spalten Scroll-Rad (Gewicht / Wdh. / RIR oder RPE) */}
-            <div className="grid grid-cols-3 gap-2">
-              <ScrollWheelPicker
-                label="Gewicht"
-                unit="kg"
-                options={WHEEL_WEIGHT_OPTIONS}
-                value={loadKg}
-                decimals={1}
-                onChange={setLoadKg}
-              />
-              <ScrollWheelPicker
-                label="Wdh."
-                options={WHEEL_REP_OPTIONS}
-                value={repsFull}
-                decimals={0}
-                onChange={setRepsFull}
-              />
-              <ScrollWheelPicker
-                label={effectiveEffort.value}
-                options={
-                  effectiveEffort.value === 'RPE'
-                    ? WHEEL_RPE_OPTIONS
-                    : WHEEL_RIR_OPTIONS
-                }
-                value={effortValue}
-                decimals={1}
-                onChange={setEffortValue}
-              />
-            </div>
-
-            {/* Schnelltasten: −2,5 / +2,5 kg & −1 / +1 Wdh. */}
-            <div className="grid grid-cols-4 gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setLoadKg((prev) => Math.max(0, Number((prev - 2.5).toFixed(1))))
-                }
-                className="min-h-[40px] rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated font-mono text-xs font-bold text-ink-secondary hover:text-ink"
-              >
-                −2,5 kg
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setLoadKg((prev) =>
-                    Math.min(250, Number((prev + 2.5).toFixed(1)))
-                  )
-                }
-                className="min-h-[40px] rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft font-mono text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
-              >
-                +2,5 kg
-              </button>
-              <button
-                type="button"
-                onClick={() => setRepsFull((prev) => Math.max(1, prev - 1))}
-                className="min-h-[40px] rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated font-mono text-xs font-bold text-ink-secondary hover:text-ink"
-              >
-                −1 Wdh.
-              </button>
-              <button
-                type="button"
-                onClick={() => setRepsFull((prev) => Math.min(30, prev + 1))}
-                className="min-h-[40px] rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft font-mono text-xs font-bold text-accent hover:bg-accent hover:text-ink-on-accent"
-              >
-                +1 Wdh.
-              </button>
-            </div>
-
-            {/* Extras: Zusatzgewicht, Partials, ggf. Tempo & Intensitätstechnik */}
-            <button
-              type="button"
-              onClick={() => setExtrasExpanded((prev) => !prev)}
-              className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-hairline bg-oled px-3 text-xs text-ink-secondary hover:text-ink"
-            >
-              <span className="font-mono tabular-nums">
-                Zusatzgewicht: {formatDecimalDe(addedWeightKg, 2)} kg · Partials:{' '}
-                {repsPartials}
-              </span>
-              {extrasExpanded ? (
-                <ChevronUp size={15} className="text-accent" />
-              ) : (
-                <ChevronDown size={15} className="text-ink-muted" />
-              )}
-            </button>
-
-            {extrasExpanded && (
-              <div className="space-y-2.5 rounded-[var(--radius-sm)] border border-hairline bg-oled p-2.5">
-                <StepperControl
-                  label="Zusatzgewicht (z. B. Mikro-Scheiben / Gürtel)"
-                  unit="kg"
-                  value={addedWeightKg}
-                  step={1.25}
-                  min={0}
-                  max={100}
-                  decimals={2}
-                  spacious={false}
-                  onChange={setAddedWeightKg}
-                />
-                <StepperControl
-                  label="Partials (Teilwiederholungen)"
-                  value={repsPartials}
-                  step={1}
-                  min={0}
-                  max={20}
-                  decimals={0}
-                  spacious={false}
-                  onChange={setRepsPartials}
-                />
-                {tempoVisible && (
-                  <input
-                    type="text"
-                    value={tempo}
-                    onChange={(e) => setTempo(e.target.value)}
-                    placeholder="Tempo (z. B. 3-1-1-0)"
-                    className="min-h-[var(--spacing-touch)] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-3 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
-                  />
                 )}
-                {techniqueVisible && (
-                  <input
-                    type="text"
-                    value={intensityTechnique}
-                    onChange={(e) => setIntensityTechnique(e.target.value)}
-                    placeholder="Intensitätstechnik (z. B. Rest-Pause, Dropset)"
-                    className="min-h-[var(--spacing-touch)] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-3 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
-                  />
-                )}
-              </div>
-            )}
-
-            {/* Haupt-CTA: Satz loggen */}
-            <button
-              type="button"
-              disabled={savingSet}
-              onClick={() => void handleLogOrUpdateSet()}
-              className="relative flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-center rounded-[var(--radius-control)] bg-accent px-11 text-sm font-bold tracking-wide text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform duration-150 active:scale-[0.98] disabled:opacity-60"
-            >
-              <span className="truncate whitespace-nowrap">
-                {editingSetId !== null
-                  ? 'Änderung am Satz speichern'
-                  : `Satz #${currentSlotSets.length + 1} loggen`}
-              </span>
-              <Check
-                size={18}
-                strokeWidth={2.75}
-                className="absolute right-4 shrink-0"
-              />
-            </button>
-          </AppCard>
-
-          {/* Freie Pausen-Stoppuhr (zählt ab 00:00 nach oben – Pause nach Körpergefühl) */}
-          <AppCard className="p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <p className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
-                  <Timer size={13} className="text-accent-secondary" aria-hidden="true" />
-                  <span>
-                    Pausen-Stoppuhr · {timerRunning ? 'läuft (nach Gefühl)' : 'bereit'}
-                  </span>
-                </p>
-                <p
-                  className={`font-mono text-2xl font-bold tabular-nums ${
-                    timerRunning ? 'text-accent' : 'text-ink'
-                  }`}
-                >
-                  {formatRestClock(restElapsedSeconds)}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTimerRunning(false);
-                    setRestElapsedSeconds(0);
-                  }}
-                  aria-label="Stoppuhr auf 00:00 zurücksetzen"
-                  className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-elevated text-ink-secondary hover:bg-surface-pressed hover:text-ink"
-                >
-                  <RotateCcw size={17} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTimerRunning((prev) => !prev)}
-                  aria-label={timerRunning ? 'Stoppuhr pausieren' : 'Stoppuhr starten'}
-                  className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-accent-soft text-accent hover:bg-accent hover:text-ink-on-accent"
-                >
-                  {timerRunning ? <Pause size={18} /> : <Play size={18} />}
-                </button>
-              </div>
-            </div>
-          </AppCard>
-        </>
+              </article>
+            );
+          })}
+        </div>
       )}
 
-      {/* Unterer Bereich: Workout abschließen oder abbrechen */}
-      <div className="flex flex-col gap-2 pt-1">
+      {/* Einhändige Aktionen im unteren Bereich */}
+      <div className="flex flex-col gap-2 pt-2">
+        <button
+          type="button"
+          onClick={() => setPickerMode('add')}
+          className="flex min-h-[var(--spacing-touch)] w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-dashed border-white/15 bg-surface px-4 text-xs font-semibold text-accent hover:border-[var(--color-accent-border)]"
+        >
+          <Plus size={15} aria-hidden="true" />
+          <span>Übung zum Workout hinzufügen</span>
+        </button>
+
         <button
           type="button"
           onClick={() => setFinishOpen(true)}
@@ -1549,7 +2028,8 @@ export function ActiveWorkoutView({
         >
           <Flag size={16} aria-hidden="true" />
           <span>
-            Workout abschließen ({totalWorkingSets} Arbeitssätze)
+            Workout abschließen ({totalWorkingSets}{' '}
+            {setTypeVisible ? 'Arbeitssätze' : 'Sätze'})
           </span>
         </button>
 
@@ -1586,6 +2066,7 @@ export function ActiveWorkoutView({
           </button>
         )}
       </div>
+
       <PlateCalculatorModal
         open={plateCalcOpen}
         initialWeightKg={loadKg}
