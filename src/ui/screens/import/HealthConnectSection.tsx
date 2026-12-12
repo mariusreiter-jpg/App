@@ -21,10 +21,17 @@ import {
 } from '../../../data/healthconnect/healthConnectTypes';
 import {
   buildBrowserPreviewHcTestPayload,
+  getDetectedHealthConnectSources,
+  getHealthConnectSourcePrefs,
   getHealthConnectStatusSnapshot,
+  readNativeHealthConnectPayload,
+  saveHealthConnectSourcePrefs,
   syncHealthConnectPayload,
   triggerOpenExternalApp,
   triggerOpenHealthConnectSettings,
+  type DetectedHealthConnectSource,
+  type DetectedHealthConnectSources,
+  type HealthConnectSourcePrefs,
   type HealthConnectStatusSnapshot,
   type HealthConnectSyncResult,
 } from '../../../data/healthconnect/healthConnectRepository';
@@ -68,7 +75,7 @@ const FITNESS_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
 ];
 
 const NUTRITION_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
-  { id: 'fddb', label: 'FDDB', packageName: 'de.fddb.extender' },
+  { id: 'fddb', label: 'FDDB', packageName: 'com.fddb' },
   { id: 'yazio', label: 'YAZIO', packageName: 'com.yazio.android' },
   {
     id: 'cronometer',
@@ -85,6 +92,57 @@ const NUTRITION_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
 
 const STORAGE_KEY_TRACKER = 'eisen_preferred_tracker_app';
 const STORAGE_KEY_NUTRITION = 'eisen_preferred_nutrition_app';
+
+interface SourceFilterOption {
+  value: string;
+  label: string;
+}
+
+const KNOWN_SOURCE_PRESETS: ReadonlyArray<SourceFilterOption> = [
+  { value: 'com.xiaomi.wearable,com.mi.health', label: 'Nur Mi Fitness (Xiaomi)' },
+  { value: 'com.garmin.android.apps.connectmobile', label: 'Nur Garmin Connect' },
+  { value: 'com.sec.android.app.shealth', label: 'Nur Samsung Health' },
+  { value: 'com.google.android.apps.fitness', label: 'Nur Google Fit' },
+  { value: 'fi.polar.polarflow', label: 'Nur Polar Flow' },
+  { value: 'com.fitbit.FitbitMobile', label: 'Nur Fitbit' },
+];
+
+function buildSourceOptions(
+  detected: ReadonlyArray<DetectedHealthConnectSource>,
+  currentValue: string | null
+): SourceFilterOption[] {
+  const options: SourceFilterOption[] = [
+    { value: '', label: 'Alle Apps (Standard)' },
+  ];
+  const seen = new Set<string>(['']);
+
+  // Live auf dem Gerät erkannte Health-Connect-Quell-Apps zuerst anzeigen
+  for (const src of detected) {
+    if (!seen.has(src.packageName)) {
+      seen.add(src.packageName);
+      options.push({
+        value: src.packageName,
+        label: `Nur ${src.label} (erkannt)`,
+      });
+    }
+  }
+
+  // Bekannte Tracker-Presets ergänzen (falls noch nicht einzeln erkannt)
+  for (const preset of KNOWN_SOURCE_PRESETS) {
+    const presetPkgs = preset.value.split(',');
+    const alreadyCovered = presetPkgs.some((p) => seen.has(p));
+    if (!alreadyCovered && !seen.has(preset.value)) {
+      seen.add(preset.value);
+      options.push(preset);
+    }
+  }
+
+  if (currentValue && !seen.has(currentValue)) {
+    options.push({ value: currentValue, label: `Nur ${currentValue}` });
+  }
+
+  return options;
+}
 
 function readStoredAppId(
   key: string,
@@ -133,6 +191,14 @@ export function HealthConnectSection({
   const [selectedNutritionId, setSelectedNutritionId] = useState<string>(() =>
     readStoredAppId(STORAGE_KEY_NUTRITION, NUTRITION_TRACKER_APPS, 'fddb')
   );
+  const [sourcePrefs, setSourcePrefs] = useState<HealthConnectSourcePrefs>(() =>
+    getHealthConnectSourcePrefs()
+  );
+  const [detectedSources, setDetectedSources] =
+    useState<DetectedHealthConnectSources>({
+      stepsSources: [],
+      sleepSources: [],
+    });
   const [syncing, setSyncing] = useState(false);
   const [lastResult, setLastResult] = useState<HealthConnectSyncResult | null>(
     null
@@ -150,6 +216,9 @@ export function HealthConnectSection({
   const loadSnapshot = useCallback(async () => {
     const snap = await getHealthConnectStatusSnapshot();
     setSnapshot(snap);
+    if (!snap.isBrowserPreview && snap.statusCode === 'ready') {
+      setDetectedSources(getDetectedHealthConnectSources());
+    }
   }, []);
 
   useEffect(() => {
@@ -197,6 +266,20 @@ export function HealthConnectSection({
     }
   };
 
+  const handleChangeSourcePref = (
+    field: keyof HealthConnectSourcePrefs,
+    nextValue: string
+  ) => {
+    const updated = saveHealthConnectSourcePrefs({
+      ...sourcePrefs,
+      [field]: nextValue.trim() || null,
+    });
+    setSourcePrefs(updated);
+    setNotice(
+      'Quellen-Filter gespeichert. Tippe unten auf „Jetzt synchronisieren“, um die Werte sofort neu einzulesen.'
+    );
+  };
+
   const handleOpenExternal = (app: ExternalAppOption) => {
     const opened = triggerOpenExternalApp(app.packageName);
     if (!opened) {
@@ -215,15 +298,19 @@ export function HealthConnectSection({
           AndroidHealthConnect?: {
             requestPermissions?: () => void;
             syncNowJson?: () => string;
+            syncNowWithOptionsJson?: (optionsJson: string) => string;
           };
         }
       ).AndroidHealthConnect;
 
-      if (bridge?.syncNowJson && effectiveStatusCode === 'ready') {
-        const raw = bridge.syncNowJson();
-        if (raw) {
+      if (
+        (bridge?.syncNowWithOptionsJson || bridge?.syncNowJson) &&
+        effectiveStatusCode === 'ready'
+      ) {
+        const payload = readNativeHealthConnectPayload(sourcePrefs);
+        if (payload) {
           const res = await syncHealthConnectPayload(
-            JSON.parse(raw),
+            payload,
             'Health Connect (Manuell)'
           );
           setLastResult(res);
@@ -231,7 +318,7 @@ export function HealthConnectSection({
           onSynced();
           if (res.stepsDaysCount === 0) {
             setNotice(
-              `Sync #${res.batchId} abgeschlossen (Schlaf: ${res.sleepDaysCount}, Ernährung: ${res.nutritionDaysCount}, Trainings: ${res.exerciseSessionsStored}), aber 0 Schritt-Tage in Health Connect gefunden. Prüfe in ${selectedTracker.label} sowie in Health Connect, dass „Schritte schreiben“ aktiv ist.`
+              `Sync #${res.batchId} abgeschlossen (Schlaf: ${res.sleepDaysCount}, Ernährung: ${res.nutritionDaysCount}, Trainings: ${res.exerciseSessionsStored}), aber 0 Schritt-Tage für die gewählte Quelle gefunden. Prüfe oben den Schritte-Quellenfilter oder ob ${selectedTracker.label} in Health Connect schreibt.`
             );
           } else {
             setNotice(
@@ -447,6 +534,74 @@ export function HealthConnectSection({
         </div>
       </div>
 
+      {/* ===== QUELLEN-FILTER (GETRENNT FÜR SCHRITTE & SCHLAF GEGEN DOPPELZÄHLUNG) ===== */}
+      <div className="mt-2.5 space-y-2 rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+        <div>
+          <p className="text-xs font-bold text-ink">
+            Quellen-Filter (gegen Doppelzählung)
+          </p>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-ink-secondary">
+            Wähle getrennt für Schritte und Schlaf genau eine App aus Health
+            Connect, damit z. B. Mi Fitness und Google Fit nicht zusammenaddiert
+            werden.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="hc-steps-source"
+              className="mb-1 block text-[10px] font-semibold text-ink-muted"
+            >
+              Schritte-Quelle
+            </label>
+            <select
+              id="hc-steps-source"
+              value={sourcePrefs.stepsSourcePackage ?? ''}
+              onChange={(e) =>
+                handleChangeSourcePref('stepsSourcePackage', e.target.value)
+              }
+              className="min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-xs font-semibold text-ink focus:border-[var(--color-accent-border)] focus:outline-none"
+            >
+              {buildSourceOptions(
+                detectedSources.stepsSources,
+                sourcePrefs.stepsSourcePackage
+              ).map((opt) => (
+                <option key={opt.value || 'all'} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="hc-sleep-source"
+              className="mb-1 block text-[10px] font-semibold text-ink-muted"
+            >
+              Schlaf-Quelle
+            </label>
+            <select
+              id="hc-sleep-source"
+              value={sourcePrefs.sleepSourcePackage ?? ''}
+              onChange={(e) =>
+                handleChangeSourcePref('sleepSourcePackage', e.target.value)
+              }
+              className="min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-xs font-semibold text-ink focus:border-[var(--color-accent-border)] focus:outline-none"
+            >
+              {buildSourceOptions(
+                detectedSources.sleepSources,
+                sourcePrefs.sleepSourcePackage
+              ).map((opt) => (
+                <option key={opt.value || 'all'} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
       {/* ===== STATUS-ANZEIGE ===== */}
       <div
         className={`mt-2.5 rounded-[var(--radius-control)] border bg-surface-elevated p-2.5 ${statusMeta.borderClass}`}
@@ -516,6 +671,34 @@ export function HealthConnectSection({
             );
           })}
         </ul>
+
+        {snapshot &&
+          !snapshot.isBrowserPreview &&
+          (snapshot.missingCorePermissions.length > 0 ||
+            snapshot.missingOptionalPermissions.length > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                const bridge = (
+                  window as unknown as {
+                    AndroidHealthConnect?: { requestPermissions?: () => void };
+                  }
+                ).AndroidHealthConnect;
+                if (bridge?.requestPermissions) {
+                  bridge.requestPermissions();
+                  setNotice(
+                    'Health-Connect-Rechte-Dialog geöffnet. Bitte dort auch „Ernährung“ freigeben.'
+                  );
+                } else {
+                  triggerOpenHealthConnectSettings();
+                }
+              }}
+              className="mt-2.5 flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-semibold text-accent transition-colors hover:bg-accent/20"
+            >
+              <ShieldCheck size={14} aria-hidden="true" />
+              <span>Fehlende Health-Connect-Rechte jetzt freigeben</span>
+            </button>
+          )}
 
         {showPrivacyRationale && (
           <div className="mt-2 rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-oled p-2.5 text-[11px] leading-relaxed text-ink-secondary">

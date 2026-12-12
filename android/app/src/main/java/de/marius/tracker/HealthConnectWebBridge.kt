@@ -12,6 +12,7 @@ import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -101,10 +102,12 @@ class HealthConnectWebBridge(
     @JavascriptInterface
     fun openAppPackage(packageName: String): Boolean {
         if (packageName.isBlank()) return false
-        val candidates = if (packageName == "de.fddb.extender") {
-            listOf("de.fddb.extender", "info.fddb.fddbmobile")
-        } else {
-            listOf(packageName)
+        val candidates = when (packageName) {
+            "com.fddb", "de.fddb.extender", "info.fddb.fddbmobile" ->
+                listOf("com.fddb", "de.fddb.extender", "info.fddb.fddbmobile")
+            "com.xiaomi.wearable", "com.mi.health" ->
+                listOf("com.xiaomi.wearable", "com.mi.health")
+            else -> listOf(packageName)
         }
         return runCatching {
             for (pkg in candidates) {
@@ -137,12 +140,13 @@ class HealthConnectWebBridge(
 
     /**
      * Liest alle Seiten eines Health-Connect-Record-Typs (newest-first + Pagination),
-     * damit Daten niemals bei der 1.000-Record-Seitengrenze abgeschnitten werden.
+     * optional gefiltert auf bestimmte Quell-Apps (`dataOriginFilter`).
      */
     private suspend fun <T : Record> readAllRecords(
         client: HealthConnectClient,
         recordType: KClass<T>,
         range: TimeRangeFilter,
+        dataOriginFilter: Set<DataOrigin> = emptySet(),
     ): List<T> {
         val all = mutableListOf<T>()
         var pageToken: String? = null
@@ -152,6 +156,7 @@ class HealthConnectWebBridge(
                 ReadRecordsRequest(
                     recordType = recordType,
                     timeRangeFilter = range,
+                    dataOriginFilter = dataOriginFilter,
                     ascendingOrder = false,
                     pageSize = 1000,
                     pageToken = pageToken,
@@ -164,20 +169,123 @@ class HealthConnectWebBridge(
         return all
     }
 
+    private fun parseOriginFilter(rawSpec: String?): Set<DataOrigin> {
+        if (rawSpec.isNullOrBlank()) return emptySet()
+        return rawSpec
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { DataOrigin(it) }
+            .toSet()
+    }
+
+    private fun resolveAppLabel(packageName: String): String {
+        val known = when (packageName) {
+            "com.xiaomi.wearable", "com.mi.health" -> "Mi Fitness"
+            "com.google.android.apps.fitness" -> "Google Fit"
+            "com.garmin.android.apps.connectmobile" -> "Garmin Connect"
+            "com.sec.android.app.shealth" -> "Samsung Health"
+            "fi.polar.polarflow" -> "Polar Flow"
+            "com.fitbit.FitbitMobile" -> "Fitbit"
+            "com.fddb", "de.fddb.extender", "info.fddb.fddbmobile" -> "FDDB"
+            else -> null
+        }
+        if (known != null) return known
+        return runCatching {
+            val pm = context.packageManager
+            val appInfo = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(appInfo).toString().ifBlank { packageName }
+        }.getOrDefault(packageName)
+    }
+
     /**
-     * Liest die letzten 30 Tage aus Health Connect (nur erteilte Leserechte) und liefert das
-     * JSON-Format, das `healthConnectRepository.ts` direkt verarbeitet und in SQLite speichert.
-     *
-     * Für Schritte wird primär `aggregateGroupByPeriod(Period.ofDays(1))` verwendet:
-     * - Offizielle Health-Connect-Deduplizierung (Band + Handy werden nie doppelt gezählt)
-     * - 1 sauberer Tageswert pro Tag (keine Abschneidung bei > 1.000 Einzel-Chunks!)
-     * - Fallback auf paginiertes `readRecords(StepsRecord::class)`, falls leer/Fehler.
+     * Liefert alle Quell-Apps zurück, die in den letzten 30 Tagen tatsächlich
+     * Schritte oder Schlaf in Health Connect geschrieben haben.
+     */
+    @JavascriptInterface
+    fun getDetectedSourcesJson(): String {
+        if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+            return """{"stepsSources":[],"sleepSources":[]}"""
+        }
+        return runBlocking(Dispatchers.IO) {
+            runCatching {
+                val client = HealthConnectClient.getOrCreate(context)
+                val granted = client.permissionController.getGrantedPermissions()
+                val now = Instant.now()
+                val range = TimeRangeFilter.between(now.minus(30, ChronoUnit.DAYS), now)
+
+                val stepsPkgs = linkedSetOf<String>()
+                if (granted.contains(PERM_STEPS)) {
+                    runCatching {
+                        val records = readAllRecords(client, StepsRecord::class, range)
+                        for (r in records) {
+                            val pkg = r.metadata.dataOrigin.packageName
+                            if (pkg.isNotBlank()) stepsPkgs.add(pkg)
+                        }
+                    }
+                }
+
+                val sleepPkgs = linkedSetOf<String>()
+                if (granted.contains(PERM_SLEEP)) {
+                    runCatching {
+                        val records = readAllRecords(client, SleepSessionRecord::class, range)
+                        for (r in records) {
+                            val pkg = r.metadata.dataOrigin.packageName
+                            if (pkg.isNotBlank()) sleepPkgs.add(pkg)
+                        }
+                    }
+                }
+
+                val stepsArr = JSONArray()
+                for (pkg in stepsPkgs) {
+                    stepsArr.put(
+                        JSONObject().apply {
+                            put("packageName", pkg)
+                            put("label", resolveAppLabel(pkg))
+                        }
+                    )
+                }
+
+                val sleepArr = JSONArray()
+                for (pkg in sleepPkgs) {
+                    sleepArr.put(
+                        JSONObject().apply {
+                            put("packageName", pkg)
+                            put("label", resolveAppLabel(pkg))
+                        }
+                    )
+                }
+
+                JSONObject().apply {
+                    put("stepsSources", stepsArr)
+                    put("sleepSources", sleepArr)
+                }.toString()
+            }.getOrDefault("""{"stepsSources":[],"sleepSources":[]}""")
+        }
+    }
+
+    /**
+     * Abwärtskompatibler Aufruf ohne Quellen-Filter.
      */
     @JavascriptInterface
     fun syncNowJson(): String {
+        return syncNowWithOptionsJson("{}")
+    }
+
+    /**
+     * Liest die letzten 30 Tage aus Health Connect (nur erteilte Leserechte) und respektiert
+     * optionale getrennte Quellen-Filter (`stepsSourcePackage`, `sleepSourcePackage`),
+     * damit z. B. Google Fit & Mi Fitness niemals zusammenaddiert werden.
+     */
+    @JavascriptInterface
+    fun syncNowWithOptionsJson(optionsJson: String): String {
         if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
             return ""
         }
+
+        val options = runCatching { JSONObject(optionsJson) }.getOrElse { JSONObject() }
+        val stepsOriginFilter = parseOriginFilter(options.optString("stepsSourcePackage", ""))
+        val sleepOriginFilter = parseOriginFilter(options.optString("sleepSourcePackage", ""))
 
         return runBlocking(Dispatchers.IO) {
             runCatching {
@@ -202,6 +310,7 @@ class HealthConnectWebBridge(
                                 metrics = setOf(StepsRecord.COUNT_TOTAL),
                                 timeRangeFilter = TimeRangeFilter.between(startLocal, endLocal),
                                 timeRangeSlicer = Period.ofDays(1),
+                                dataOriginFilter = stepsOriginFilter,
                             )
                         )
                         for (bucket in buckets) {
@@ -219,10 +328,15 @@ class HealthConnectWebBridge(
                         }
                     }
 
-                    // Fallback auf vollständig paginierte Roh-Records, falls Aggregate leer bleibt
+                    // Fallback auf vollständig paginierte Roh-Records (mit demselben Quellen-Filter)
                     if (aggregatedAdded == 0) {
                         runCatching {
-                            val records = readAllRecords(client, StepsRecord::class, range)
+                            val records = readAllRecords(
+                                client,
+                                StepsRecord::class,
+                                range,
+                                stepsOriginFilter,
+                            )
                             for (r in records) {
                                 if (r.count > 0L) {
                                     stepsArray.put(
@@ -241,7 +355,12 @@ class HealthConnectWebBridge(
                 val sleepArray = JSONArray()
                 if (granted.contains(PERM_SLEEP)) {
                     runCatching {
-                        val records = readAllRecords(client, SleepSessionRecord::class, range)
+                        val records = readAllRecords(
+                            client,
+                            SleepSessionRecord::class,
+                            range,
+                            sleepOriginFilter,
+                        )
                         for (r in records) {
                             sleepArray.put(
                                 JSONObject().apply {

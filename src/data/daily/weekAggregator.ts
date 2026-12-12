@@ -4,11 +4,12 @@ import {
 } from './types';
 
 export interface ProgramWeekWindow {
-  weekNumber: number; // 1-basiert ab Programmstart (<= 0 falls vor Startdatum)
-  weekOffset: number; // 0 = Woche 1 ab Programmstart
-  startDateIso: string; // z. B. Freitag YYYY-MM-DD
-  endDateIso: string; // z. B. Donnerstag YYYY-MM-DD
-  dates: string[]; // genau 7 ISO-Tage in Reihenfolge (Fr..Do)
+  weekNumber: number; // ISO-Kalenderwoche (KW 1..53)
+  isoWeekYear?: number; // ISO-Kalenderjahr zur KW
+  weekOffset: number; // eindeutiger monotoner Wochenindex (Mo..So)
+  startDateIso: string; // Montag YYYY-MM-DD
+  endDateIso: string; // Sonntag YYYY-MM-DD
+  dates: string[]; // genau 7 ISO-Tage in Reihenfolge (Mo..So)
 }
 
 export interface WeeklyAverageSummary {
@@ -46,7 +47,7 @@ export interface ProgramWeekReport {
 }
 
 /**
- * Reine Kalenderarithmetik auf YYYY-MM-DD (UTC-Mittag), um Zeitzonen-/DST-Sprünge auszuschließen.
+ * Reine Kalenderarithmetik auf YYYY-MM-DD (UTC), um Zeitzonen-/DST-Sprünge auszuschließen.
  */
 function parseIsoToUtcDayNumber(isoDate: string): number {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -65,33 +66,60 @@ export function shiftIsoDate(isoDate: string, deltaDays: number): string {
   return utcDayNumberToIso(parseIsoToUtcDayNumber(isoDate) + deltaDays);
 }
 
+function getMondayUtcDayNumber(dayNum: number): number {
+  const utcDay = new Date(dayNum * 86_400_000).getUTCDay(); // 0=So, 1=Mo, ..., 6=Sa
+  const daysSinceMonday = (utcDay + 6) % 7;
+  return dayNum - daysSinceMonday;
+}
+
 /**
- * Berechnet den Wochenblock (z. B. Fr–Do ab Programmstart 15.05.2026) gemäß SPEC 3.10:
- * Programmwochen starten immer am Wochentag des Programmstarts.
- * Wochennummer = volle Wochen seit Programmstart + 1.
+ * Berechnet die klassische ISO-8601-Kalenderwoche (Montag bis Sonntag, KW 1..53)
+ * für ein beliebiges Referenzdatum.
  */
-export function getProgramWeekWindow(
-  programStartDateIso: string,
-  referenceDateIso: string
+export function getCalendarWeekWindow(
+  referenceDateIso: string,
+  anchorDateIso?: string
 ): ProgramWeekWindow {
-  const startDayNum = parseIsoToUtcDayNumber(programStartDateIso);
   const refDayNum = parseIsoToUtcDayNumber(referenceDateIso);
-  const diffDays = refDayNum - startDayNum;
-  const weekOffset = Math.floor(diffDays / 7);
-  const weekStartDayNum = startDayNum + weekOffset * 7;
+  const mondayDayNum = getMondayUtcDayNumber(refDayNum);
+
+  // ISO-8601-KW über den Donnerstag derselben Woche (immer im korrekten ISO-Jahr)
+  const thursdayDayNum = mondayDayNum + 3;
+  const isoWeekYear = new Date(thursdayDayNum * 86_400_000).getUTCFullYear();
+  const jan4DayNum = Math.floor(Date.UTC(isoWeekYear, 0, 4) / 86_400_000);
+  const week1MondayDayNum = getMondayUtcDayNumber(jan4DayNum);
+  const weekNumber = Math.floor((mondayDayNum - week1MondayDayNum) / 7) + 1;
+
+  // Monotoner, jahresübergreifend eindeutiger Wochenindex
+  const baseMondayDayNum = anchorDateIso
+    ? getMondayUtcDayNumber(parseIsoToUtcDayNumber(anchorDateIso))
+    : 0;
+  const weekOffset = Math.floor((mondayDayNum - baseMondayDayNum) / 7);
 
   const dates: string[] = [];
   for (let i = 0; i < 7; i += 1) {
-    dates.push(utcDayNumberToIso(weekStartDayNum + i));
+    dates.push(utcDayNumberToIso(mondayDayNum + i));
   }
 
   return {
-    weekNumber: weekOffset >= 0 ? weekOffset + 1 : weekOffset,
+    weekNumber,
+    isoWeekYear,
     weekOffset,
     startDateIso: dates[0],
     endDateIso: dates[6],
     dates,
   };
+}
+
+/**
+ * Liefert die klassische Kalenderwoche (Montag–Sonntag, KW 1..53) zum Referenzdatum.
+ * Behält die bestehende Signatur für alle bestehenden Aufrufer bei.
+ */
+export function getProgramWeekWindow(
+  programStartDateIso: string,
+  referenceDateIso: string
+): ProgramWeekWindow {
+  return getCalendarWeekWindow(referenceDateIso, programStartDateIso);
 }
 
 /**

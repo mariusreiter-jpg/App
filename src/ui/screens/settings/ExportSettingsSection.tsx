@@ -284,7 +284,7 @@ export function ExportSettingsSection({
         <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
           <strong className="text-ink">Täglicher Tracker (.xlsx)</strong> enthält
           die beiden Reiter <strong className="text-ink">„Täglich“</strong> und{' '}
-          <strong className="text-ink">„Wochen“</strong> (Fr–Do +{' '}
+          <strong className="text-ink">„Wochen“</strong> (Mo–So / KW +{' '}
           <span className="font-mono text-ink">DURCHSCHNITT</span>). CSV nutzt
           Semikolon (<span className="font-mono">;</span>) und Dezimalkomma.
         </p>

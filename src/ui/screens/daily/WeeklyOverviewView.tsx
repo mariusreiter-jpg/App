@@ -62,13 +62,12 @@ function getScoreBadgeClasses(score: number | null, inverted = false): string {
 }
 
 function formatWeekLabel(weekNumber: number): string {
-  if (weekNumber >= 1) return `Woche ${weekNumber}`;
-  return `Vor Start (${weekNumber})`;
+  return `KW ${weekNumber}`;
 }
 
 /**
- * Wochenansicht Fr–Do ab Programmstart mit Durchschnittszeile nach SPEC 3.10:
- * - 7 Tageszeilen (Fr, Sa, So, Mo, Di, Mi, Do) + hervorgehobene Zeile DURCHSCHNITT.
+ * Klassische Kalenderwoche (Mo–So) mit Durchschnittszeile:
+ * - 7 Tageszeilen (Mo, Di, Mi, Do, Fr, Sa, So) + hervorgehobene Zeile DURCHSCHNITT.
  * - Durchschnitt ohne leere Tage, Cardio als Summe, Krafttrainings & Muskelkater als Anzahl,
  *   Schlafenszeit über Mitternacht korrekt gemittelt (<12:00 als +24 h).
  */
@@ -85,16 +84,17 @@ export function WeeklyOverviewView({
   const [groupTab, setGroupTab] = useState<WeekGroupTab>('ueberblick');
   const { window: win, days, summary } = report;
   const isCurrentWeek = win.dates.includes(todayIso);
+  const canGoNextWeek = win.endDateIso < todayIso;
 
   return (
     <div className="flex flex-col gap-2.5">
-      {/* Wochen-Navigation Fr–Do */}
+      {/* Wochen-Navigation Mo–So (KW) */}
       <AppCard className="p-2.5">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => onShiftWeek(-1)}
-            aria-label="Vorherige Programmwoche"
+            aria-label="Vorherige Kalenderwoche"
             className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-elevated text-ink transition-colors hover:border-[var(--color-accent-border)] focus-visible:outline-2 focus-visible:outline-accent"
           >
             <ChevronLeft size={18} />
@@ -114,9 +114,12 @@ export function WeeklyOverviewView({
 
           <button
             type="button"
-            onClick={() => onShiftWeek(1)}
-            aria-label="Nächste Programmwoche"
-            className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-elevated text-ink transition-colors hover:border-[var(--color-accent-border)] focus-visible:outline-2 focus-visible:outline-accent"
+            disabled={!canGoNextWeek}
+            onClick={() => {
+              if (canGoNextWeek) onShiftWeek(1);
+            }}
+            aria-label="Nächste Kalenderwoche"
+            className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-elevated text-ink transition-colors hover:border-[var(--color-accent-border)] focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-30"
           >
             <ChevronRight size={18} />
           </button>
@@ -128,7 +131,7 @@ export function WeeklyOverviewView({
             onClick={onJumpToCurrentWeek}
             className="mt-2 min-h-[40px] w-full rounded-[var(--radius-control)] border border-hairline bg-surface-elevated text-xs font-semibold text-accent-secondary hover:text-ink"
           >
-            Zur aktuellen Woche springen
+            Zur aktuellen KW springen
           </button>
         )}
       </AppCard>
@@ -268,16 +271,21 @@ export function WeeklyOverviewView({
             <tbody className="divide-y divide-[var(--color-divider)]">
               {days.map((day) => {
                 const isToday = day.logDate === todayIso;
+                const isFuture = day.logDate > todayIso;
                 const isSelected = day.logDate === selectedDateIso;
                 const workoutAgg = aggregateDayWorkouts(day.workouts);
 
                 return (
                   <tr
                     key={day.logDate}
-                    onClick={() => onSelectDay(day.logDate)}
-                    className={`cursor-pointer transition-colors hover:bg-surface-elevated ${
-                      isSelected ? 'bg-accent-soft' : ''
-                    }`}
+                    onClick={() => {
+                      if (!isFuture) onSelectDay(day.logDate);
+                    }}
+                    className={`transition-colors ${
+                      isFuture
+                        ? 'cursor-default opacity-35'
+                        : 'cursor-pointer hover:bg-surface-elevated'
+                    } ${isSelected ? 'bg-accent-soft' : ''}`}
                   >
                     <td className="py-2.5 pr-2 pl-3 font-mono whitespace-nowrap">
                       <span

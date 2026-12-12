@@ -69,7 +69,7 @@ export const APP_ROUTES: AppRouteDefinition[] = [
     areaLabel: 'Bereich A & B · Fortschritt & Kurven',
     isPrimaryBottomTab: true,
     plannedSummary:
-      'Übungs-Fortschritt nach Setup sowie Wochenblöcke (Fr–Do) und Verläufe für Körpergewicht, HRV und Schlaf.',
+      'Übungs-Fortschritt nach Setup sowie Kalenderwochen (Mo–So) und Verläufe für Körpergewicht, HRV und Schlaf.',
     plannedDetails: [
       'Wochenblöcke analog „Täglicher Tracker“ ab Programmstart',
       'Schlafenszeit-Mittelung über Mitternacht',

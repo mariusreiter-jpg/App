@@ -9,6 +9,10 @@ import {
 } from 'lucide-react';
 import { DailyTrackerView } from './daily/DailyTrackerView';
 import { WeeklyOverviewView } from './daily/WeeklyOverviewView';
+import {
+  MetricWeekDetailSheet,
+  type MetricWeekKind,
+} from './daily/MetricWeekDetailSheet';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import {
   getDailyLogForDate,
@@ -135,6 +139,8 @@ export function HeuteScreen({
   const todayIso = getLocalTodayIso();
   const [mode, setMode] = useState<TrackerMode>('day');
   const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
+  const [activeMetricSheet, setActiveMetricSheet] =
+    useState<MetricWeekKind | null>(null);
   const [macroLang, setMacroLang] = useState<MacroLabelLang>(() =>
     readStoredMacroLang()
   );
@@ -254,11 +260,9 @@ export function HeuteScreen({
     meta.programStartDate,
     selectedDateIso
   );
-  const weekHeading =
-    currentWindow.weekNumber >= 1
-      ? `Woche ${currentWindow.weekNumber} · ${meta.programName}`
-      : meta.programName;
+  const weekHeading = `KW ${currentWindow.weekNumber} · ${meta.programName}`;
   const isToday = selectedDateIso === todayIso;
+  const canGoNextDay = selectedDateIso < todayIso;
   const syncBadge = formatSyncBadge(log.hcLastSyncedAt, hcStatus);
 
   const heroWeight = log.bodyweightKg ?? fallbackWeight;
@@ -380,9 +384,15 @@ export function HeuteScreen({
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedDateIso((d) => shiftIsoDate(d, 1))}
+                disabled={!canGoNextDay}
+                onClick={() =>
+                  setSelectedDateIso((d) => {
+                    const next = shiftIsoDate(d, 1);
+                    return next > todayIso ? todayIso : next;
+                  })
+                }
                 aria-label="Nächster Tag"
-                className="flex h-[34px] w-[34px] items-center justify-center rounded-[9px] text-white/80 transition-colors hover:bg-white/[0.12] hover:text-white"
+                className="flex h-[34px] w-[34px] items-center justify-center rounded-[9px] text-white/80 transition-colors hover:bg-white/[0.12] hover:text-white disabled:pointer-events-none disabled:opacity-30"
               >
                 <ChevronRight size={16} />
               </button>
@@ -541,42 +551,60 @@ export function HeuteScreen({
         </div>
       </div>
 
-      {/* Kompakte 3er-Kachelreihe: Schritte · Schlaf · HRV */}
+      {/* Kompakte 3er-Kachelreihe: Schritte · Schlaf · HRV (antippbar -> KW-Detailansicht) */}
       <div className="px-[var(--spacing-screen-x)] pb-3">
         <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 ring-1 ring-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => setActiveMetricSheet('steps')}
+            aria-label="Schritte Wochenübersicht öffnen"
+            className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 text-left ring-1 ring-white/[0.06] transition-all hover:bg-white/[0.10] active:scale-[0.98]"
+          >
             <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
-              <Footprints size={13} className="text-[#60A5FA]" aria-hidden="true" />
-              <span>{mode === 'week' ? 'Ø Schritte' : 'Schritte'}</span>
+              <Footprints size={13} className="shrink-0 text-[#60A5FA]" aria-hidden="true" />
+              <span className="truncate">{mode === 'week' ? 'Ø Schritte' : 'Schritte'}</span>
+              <ChevronRight size={12} className="ml-auto shrink-0 text-white/35" aria-hidden="true" />
             </div>
             <p className="mt-1 font-mono text-base font-bold text-white tabular-nums">
               {shownSteps !== null ? shownSteps.toLocaleString('de-DE') : '–'}
             </p>
-          </div>
+          </button>
 
-          <div className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 ring-1 ring-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => setActiveMetricSheet('sleep')}
+            aria-label="Schlaf Wochenübersicht öffnen"
+            className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 text-left ring-1 ring-white/[0.06] transition-all hover:bg-white/[0.10] active:scale-[0.98]"
+          >
             <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
-              <Moon size={13} className="text-[#A78BFA]" aria-hidden="true" />
-              <span>{mode === 'week' ? 'Ø Schlaf' : 'Schlaf'}</span>
+              <Moon size={13} className="shrink-0 text-[#A78BFA]" aria-hidden="true" />
+              <span className="truncate">{mode === 'week' ? 'Ø Schlaf' : 'Schlaf'}</span>
+              <ChevronRight size={12} className="ml-auto shrink-0 text-white/35" aria-hidden="true" />
             </div>
             <p className="mt-1 font-mono text-base font-bold text-white tabular-nums">
               {shownSleep !== null ? formatDurationMinutesHhMm(shownSleep) : '–'}
             </p>
-          </div>
+          </button>
 
-          <div className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 ring-1 ring-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => setActiveMetricSheet('hrv')}
+            aria-label="HRV Wochenübersicht öffnen"
+            className="rounded-[16px] bg-white/[0.06] px-3 py-2.5 text-left ring-1 ring-white/[0.06] transition-all hover:bg-white/[0.10] active:scale-[0.98]"
+          >
             <div className="flex items-center gap-1.5 text-[11px] text-ink-secondary">
-              <Activity size={13} className="text-[#34D399]" aria-hidden="true" />
-              <span>{mode === 'week' ? 'Ø HRV' : 'HRV'}</span>
+              <Activity size={13} className="shrink-0 text-[#34D399]" aria-hidden="true" />
+              <span className="truncate">{mode === 'week' ? 'Ø HRV' : 'HRV'}</span>
+              <ChevronRight size={12} className="ml-auto shrink-0 text-white/35" aria-hidden="true" />
             </div>
             <p className="mt-1 font-mono text-base font-bold text-white tabular-nums">
               {shownHrv !== null ? `${Math.round(shownHrv)} ms` : '–'}
             </p>
-          </div>
+          </button>
         </div>
       </div>
 
-      {/* ===== HAUPTINHALT: TAGESANSICHT ODER WOCHE FR–DO ===== */}
+      {/* ===== HAUPTINHALT: TAGESANSICHT ODER KALENDERWOCHE MO–SO ===== */}
       <div className="flex flex-col gap-3 px-[var(--spacing-screen-x)] pt-1">
         {error && (
           <div
@@ -612,16 +640,35 @@ export function HeuteScreen({
             todayIso={todayIso}
             selectedDateIso={selectedDateIso}
             onShiftWeek={(deltaWeeks) =>
-              setSelectedDateIso((d) => shiftIsoDate(d, deltaWeeks * 7))
+              setSelectedDateIso((d) => {
+                const target = shiftIsoDate(d, deltaWeeks * 7);
+                return target > todayIso ? todayIso : target;
+              })
             }
             onJumpToCurrentWeek={() => setSelectedDateIso(todayIso)}
             onSelectDay={(isoDate) => {
+              if (isoDate > todayIso) return;
               setSelectedDateIso(isoDate);
               setMode('day');
             }}
           />
         ) : null}
       </div>
+
+      {activeMetricSheet && (
+        <MetricWeekDetailSheet
+          metric={activeMetricSheet}
+          initialDateIso={selectedDateIso}
+          todayIso={todayIso}
+          programStartDate={meta.programStartDate}
+          onClose={() => setActiveMetricSheet(null)}
+          onJumpToDate={(isoDate) => {
+            if (isoDate > todayIso) return;
+            setSelectedDateIso(isoDate);
+            setMode('day');
+          }}
+        />
+      )}
     </div>
   );
 }

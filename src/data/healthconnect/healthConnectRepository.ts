@@ -57,11 +57,71 @@ export interface HealthConnectStatusSnapshot {
   isBrowserPreview: boolean;
 }
 
+export interface DetectedHealthConnectSource {
+  packageName: string;
+  label: string;
+}
+
+export interface DetectedHealthConnectSources {
+  stepsSources: DetectedHealthConnectSource[];
+  sleepSources: DetectedHealthConnectSource[];
+}
+
+export interface HealthConnectSourcePrefs {
+  /** Leer/null = alle Apps; sonst Package-Name(n), z. B. "com.xiaomi.wearable,com.mi.health" */
+  stepsSourcePackage: string | null;
+  /** Leer/null = alle Apps; sonst Package-Name(n) für Schlaf */
+  sleepSourcePackage: string | null;
+}
+
+const HC_SOURCE_PREFS_KEY = 'eisen_hc_source_prefs_v1';
+
+export function getHealthConnectSourcePrefs(): HealthConnectSourcePrefs {
+  try {
+    const raw = localStorage.getItem(HC_SOURCE_PREFS_KEY);
+    if (!raw) {
+      return { stepsSourcePackage: null, sleepSourcePackage: null };
+    }
+    const parsed = JSON.parse(raw) as Partial<HealthConnectSourcePrefs>;
+    return {
+      stepsSourcePackage:
+        typeof parsed.stepsSourcePackage === 'string' &&
+        parsed.stepsSourcePackage.trim().length > 0
+          ? parsed.stepsSourcePackage.trim()
+          : null,
+      sleepSourcePackage:
+        typeof parsed.sleepSourcePackage === 'string' &&
+        parsed.sleepSourcePackage.trim().length > 0
+          ? parsed.sleepSourcePackage.trim()
+          : null,
+    };
+  } catch {
+    return { stepsSourcePackage: null, sleepSourcePackage: null };
+  }
+}
+
+export function saveHealthConnectSourcePrefs(
+  prefs: HealthConnectSourcePrefs
+): HealthConnectSourcePrefs {
+  const clean: HealthConnectSourcePrefs = {
+    stepsSourcePackage: prefs.stepsSourcePackage?.trim() || null,
+    sleepSourcePackage: prefs.sleepSourcePackage?.trim() || null,
+  };
+  try {
+    localStorage.setItem(HC_SOURCE_PREFS_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
+
 interface AndroidHealthConnectBridge {
   getSdkStatus?: () => string;
   getGrantedPermissionsJson?: () => string;
+  getDetectedSourcesJson?: () => string;
   requestPermissions?: () => void;
   syncNowJson?: () => string;
+  syncNowWithOptionsJson?: (optionsJson: string) => string;
   openMiFitness?: () => boolean;
   openAppPackage?: (packageName: string) => boolean;
   openHealthConnectSettings?: () => boolean;
@@ -73,6 +133,54 @@ function getAndroidBridge(): AndroidHealthConnectBridge | null {
     AndroidHealthConnect?: AndroidHealthConnectBridge;
   };
   return w.AndroidHealthConnect ?? null;
+}
+
+export function getDetectedHealthConnectSources(): DetectedHealthConnectSources {
+  const bridge = getAndroidBridge();
+  if (!bridge?.getDetectedSourcesJson) {
+    return { stepsSources: [], sleepSources: [] };
+  }
+  try {
+    const raw = bridge.getDetectedSourcesJson();
+    if (!raw) return { stepsSources: [], sleepSources: [] };
+    const parsed = JSON.parse(raw) as Partial<DetectedHealthConnectSources>;
+    return {
+      stepsSources: Array.isArray(parsed.stepsSources)
+        ? parsed.stepsSources.filter(
+            (s): s is DetectedHealthConnectSource =>
+              Boolean(s && typeof s.packageName === 'string' && typeof s.label === 'string')
+          )
+        : [],
+      sleepSources: Array.isArray(parsed.sleepSources)
+        ? parsed.sleepSources.filter(
+            (s): s is DetectedHealthConnectSource =>
+              Boolean(s && typeof s.packageName === 'string' && typeof s.label === 'string')
+          )
+        : [],
+    };
+  } catch {
+    return { stepsSources: [], sleepSources: [] };
+  }
+}
+
+export function readNativeHealthConnectPayload(
+  prefs: HealthConnectSourcePrefs = getHealthConnectSourcePrefs()
+): RawHealthConnectPayload | null {
+  const bridge = getAndroidBridge();
+  if (!bridge) return null;
+  try {
+    const optionsJson = JSON.stringify({
+      stepsSourcePackage: prefs.stepsSourcePackage ?? '',
+      sleepSourcePackage: prefs.sleepSourcePackage ?? '',
+    });
+    const rawJson = bridge.syncNowWithOptionsJson
+      ? bridge.syncNowWithOptionsJson(optionsJson)
+      : bridge.syncNowJson?.() ?? '';
+    if (!rawJson) return null;
+    return JSON.parse(rawJson) as RawHealthConnectPayload;
+  } catch {
+    return null;
+  }
 }
 
 function getLastInsertId(db: Database): number {
@@ -462,15 +570,16 @@ export async function getHealthConnectStatusSnapshot(): Promise<HealthConnectSta
  */
 export async function runStartupHealthConnectSyncIfReady(): Promise<HealthConnectSyncResult | null> {
   const bridge = getAndroidBridge();
-  if (!bridge || !bridge.syncNowJson) return null;
+  if (!bridge || (!bridge.syncNowWithOptionsJson && !bridge.syncNowJson)) {
+    return null;
+  }
 
   const status = await getHealthConnectStatusSnapshot();
   if (status.statusCode !== 'ready') return null;
 
   try {
-    const rawJson = bridge.syncNowJson();
-    if (!rawJson) return null;
-    const payload = JSON.parse(rawJson) as RawHealthConnectPayload;
+    const payload = readNativeHealthConnectPayload();
+    if (!payload) return null;
     return await syncHealthConnectPayload(payload, 'Health Connect (App-Start)');
   } catch {
     return null;

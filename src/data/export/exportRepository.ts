@@ -396,7 +396,7 @@ export function buildDailyTrackerExportArtifacts(params: {
     dailyCsvRows.push(cells.map((c) => c.csvText));
   }
 
-  // Reiter 2: „Wochen“ (Wochenblöcke Fr–Do + Zeile DURCHSCHNITT)
+  // Reiter 2: „Wochen“ (Kalenderwochen Mo–So + Zeile DURCHSCHNITT)
   const weeks = groupLogsIntoProgramWeeks(
     params.logs,
     params.settings.programStartDate
@@ -405,14 +405,9 @@ export function buildDailyTrackerExportArtifacts(params: {
   const weeklyCsvRows: string[][] = [];
 
   weeks.forEach((week, idx) => {
-    const label =
-      week.window.weekNumber >= 1
-        ? `WOCHE ${week.window.weekNumber} (${formatIsoDateDe(
-            week.window.startDateIso
-          )} – ${formatIsoDateDe(week.window.endDateIso)})`
-        : `VOR START (${formatIsoDateDe(
-            week.window.startDateIso
-          )} – ${formatIsoDateDe(week.window.endDateIso)})`;
+    const label = `KW ${week.window.weekNumber} (${formatIsoDateDe(
+      week.window.startDateIso
+    )} – ${formatIsoDateDe(week.window.endDateIso)})`;
 
     if (idx > 0) {
       weeklyXlsxRows.push({ values: [''], style: 'normal' });
