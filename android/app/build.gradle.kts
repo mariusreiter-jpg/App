@@ -14,7 +14,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "de.mariusreiter.eisenbiofeedback"
+        applicationId = "de.mariusreiter.eisenbiofeedback.v2"
         minSdk = 26 // Erforderlich für Health Connect SDK & java.time
         targetSdk = 36
         versionCode = playVersionCode
