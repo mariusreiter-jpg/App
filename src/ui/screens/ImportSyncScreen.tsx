@@ -79,6 +79,7 @@ export function ImportSyncScreen({
   );
   const [zipPassword, setZipPassword] = useState<string>('');
   const [showZipPassword, setShowZipPassword] = useState<boolean>(false);
+  const [showAllPreviewRows, setShowAllPreviewRows] = useState<boolean>(false);
 
   const loadBatches = useCallback(async () => {
     const list = await listImportBatches(15);
@@ -89,6 +90,7 @@ export function ImportSyncScreen({
     async (dataset: XiaomiParsedDataset) => {
       const built = await buildXiaomiImportPreview(dataset);
       setPreview(built);
+      setShowAllPreviewRows(false);
     },
     []
   );
@@ -120,8 +122,7 @@ export function ImportSyncScreen({
 
   useEffect(() => {
     void loadBatches();
-    void loadAttachedSampleCsv();
-  }, [loadBatches, loadAttachedSampleCsv]);
+  }, [loadBatches]);
 
   const handleFilesChange = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -338,7 +339,7 @@ export function ImportSyncScreen({
             className="flex min-h-[var(--spacing-touch)] w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-secondary hover:border-[var(--color-accent-border)] hover:text-ink disabled:opacity-60"
           >
             <FileSpreadsheet size={14} className="text-source-xiaomi" />
-            <span>Beispieldatei prüfen ({SAMPLE_CSV_DISPLAY_NAME})</span>
+            <span>Demo-Beispieldatei testen</span>
           </button>
         </div>
 
@@ -484,7 +485,10 @@ export function ImportSyncScreen({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-divider)] bg-oled">
-                {[...preview.rows].reverse().map((row) => {
+                {(showAllPreviewRows
+                  ? [...preview.rows].reverse()
+                  : [...preview.rows].reverse().slice(0, 30)
+                ).map((row) => {
                   const statusColor =
                     row.action === 'new'
                       ? 'text-accent'
@@ -574,6 +578,18 @@ export function ImportSyncScreen({
               </tbody>
             </table>
           </div>
+
+          {preview.rows.length > 30 && (
+            <button
+              type="button"
+              onClick={() => setShowAllPreviewRows((prev) => !prev)}
+              className="mt-2 min-h-[38px] w-full rounded-[var(--radius-control)] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-secondary hover:text-ink"
+            >
+              {showAllPreviewRows
+                ? 'Weniger anzeigen (neueste 30 Tage)'
+                : `Alle ${preview.rows.length} Tage in der Vorschau anzeigen`}
+            </button>
+          )}
 
           {preview.dataset.issues.length > 0 && (
             <div className="mt-2.5 rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated p-2.5 text-[11px] text-ink-secondary">

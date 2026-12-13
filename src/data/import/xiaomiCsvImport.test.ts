@@ -93,24 +93,28 @@ async function runTests() {
   assert.equal(feb01?.sleep?.avgHrvMs, 54);
   assert.equal(feb01?.sleep?.durationMinutes, 434);
 
-  // 4. Randfälle: Nickerchen (Hauptschlaf = längste duration), is_uncomplete=true, HRV außerhalb 5..250 ms
+  // 4. Randfälle: Nickerchen (Hauptschlaf = längste duration), kurzes is_uncomplete-Fragment (< 60 Min.) vs. echte Morgennacht, HRV außerhalb 5..250 ms
   const edgeCsv = [
     'Uid,Sid,Key,Time,Value,UpdateTime',
     // Kurzes Nickerchen (45 min, HRV 99) am selben Tag wie Hauptschlaf (420 min, HRV 52)
     '1,S,sleep,1738400000,"{""bedtime"":1738390000,""wake_up_time"":1738400000,""duration"":45,""avg_hrv"":99,""timezone"":4}",1738400100',
     '1,S,sleep,1738389900,"{""bedtime"":1738359840,""wake_up_time"":1738389900,""duration"":420,""avg_hrv"":52,""timezone"":4}",1738393562',
-    // Unvollständige Nacht -> muss verworfen werden
-    '1,S,sleep,1738475220,"{""bedtime"":1738449660,""wake_up_time"":1738475220,""duration"":300,""avg_hrv"":40,""is_uncomplete"":true,""timezone"":4}",1738478883',
+    // Kurzes unvollständiges Fragment (< 60 min) -> muss verworfen werden
+    '1,S,sleep,1738475220,"{""bedtime"":1738473720,""wake_up_time"":1738475220,""duration"":25,""avg_hrv"":40,""is_uncomplete"":true,""timezone"":4}",1738478883',
+    // Echte Morgennacht mit is_uncomplete=true (wie im Mi-Fitness-Export am Exportmorgen) -> muss übernommen werden
+    '1,S,sleep,1738649520,"{""bedtime"":1738629240,""wake_up_time"":1738649520,""duration"":334,""avg_hrv"":50,""is_uncomplete"":true,""timezone"":4}",1738653000',
     // Unplausible HRV (290 ms) -> Schlaf ok, HRV = null
     '1,S,sleep,1738563480,"{""bedtime"":1738538520,""wake_up_time"":1738563480,""duration"":410,""avg_hrv"":290,""timezone"":4}",1738567143',
   ].join('\n');
   const edgeParsed = parseXiaomiCsvText(edgeCsv, 'edge_hlth_center_fitness_data.csv');
   assert.equal(edgeParsed.napsSkipped, 1, 'Kürzeres Nickerchen muss übersprungen werden');
-  assert.equal(edgeParsed.incompleteNights, 1, 'is_uncomplete=true muss verworfen werden');
+  assert.equal(edgeParsed.incompleteNights, 1, 'Kurzes is_uncomplete-Fragment (< 60 Min.) muss verworfen werden');
   assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-01')?.sleep?.durationMinutes, 420);
   assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-01')?.sleep?.avgHrvMs, 52);
   assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-02'), undefined);
   assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-03')?.sleep?.avgHrvMs, null);
+  assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-04')?.sleep?.durationMinutes, 334);
+  assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-04')?.sleep?.avgHrvMs, 50);
 
   // 5. SQLite-Integration: Vorschau, Quellen-Vorrang (Manuell > Xiaomi-CSV > HC), Commit & Duplikatschutz
   const wasmBuf = fs.readFileSync('public/sql-wasm.wasm');

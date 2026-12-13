@@ -247,7 +247,10 @@ export class XiaomiFitnessStreamParser {
   private incompleteNights = 0;
 
   private readonly seenRowKey = new Set<string>();
-  private readonly sleepByDate = new Map<string, ParsedSleepNight>();
+  private readonly sleepByDate = new Map<
+    string,
+    { night: ParsedSleepNight; isIncomplete: boolean }
+  >();
   private readonly rhrByDate = new Map<string, ParsedRestingHrDay>();
   /** Pro Datum -> Minuten-Bucket -> bester Eintrag (Wearable vor Smartphone, verhindert Doppelzählung) */
   private readonly stepBucketsByDate = new Map<
@@ -423,14 +426,18 @@ export class XiaomiFitnessStreamParser {
     const bedLocal =
       bedUnix !== null ? formatUnixWithTimezone(bedUnix, tzQuarter) : null;
 
-    if (payload.is_uncomplete === true) {
+    const isIncomplete = payload.is_uncomplete === true;
+    // Mi Fitness markiert den Schlaf des laufenden Morgens oft noch mit `is_uncomplete: true`,
+    // obwohl Dauer & HRV bereits vollständig vorliegen (z. B. 334 Min. um 06:12).
+    // Nur wirklich leere/kurze Fragmente (< 60 Min.) werden als unvollständig verworfen.
+    if (isIncomplete && (durationMin === null || durationMin < 60)) {
       this.rowsRejected += 1;
       this.incompleteNights += 1;
       this.issues.push({
         lineNumber: this.lineNumber,
         key: 'sleep',
         logDate: wakeLocal?.dateIso ?? null,
-        reason: 'Nacht als unvollständig markiert (is_uncomplete = true) – nicht übernommen',
+        reason: 'Kurzes unvollständiges Schlaffragment (is_uncomplete = true) – nicht übernommen',
       });
       return;
     }
@@ -486,13 +493,27 @@ export class XiaomiFitnessStreamParser {
       },
     };
 
-    // SPEC 3.8: Hauptschlaf = längste `duration` pro Aufwach-Datum; HRV nur aus Hauptschlaf
+    // SPEC 3.8: Hauptschlaf = längste `duration` pro Aufwach-Datum; vollständige Nacht vor unvollständiger
     const existing = this.sleepByDate.get(candidate.logDate);
     if (!existing) {
-      this.sleepByDate.set(candidate.logDate, candidate);
-    } else if (candidate.durationMinutes > existing.durationMinutes) {
+      this.sleepByDate.set(candidate.logDate, {
+        night: candidate,
+        isIncomplete,
+      });
+    } else if (existing.isIncomplete && !isIncomplete) {
       this.napsSkipped += 1;
-      this.sleepByDate.set(candidate.logDate, candidate);
+      this.sleepByDate.set(candidate.logDate, {
+        night: candidate,
+        isIncomplete: false,
+      });
+    } else if (!existing.isIncomplete && isIncomplete) {
+      this.napsSkipped += 1;
+    } else if (candidate.durationMinutes > existing.night.durationMinutes) {
+      this.napsSkipped += 1;
+      this.sleepByDate.set(candidate.logDate, {
+        night: candidate,
+        isIncomplete,
+      });
     } else {
       this.napsSkipped += 1;
     }
@@ -518,15 +539,15 @@ export class XiaomiFitnessStreamParser {
 
     const days: XiaomiParsedDay[] = allDates.map((logDate) => ({
       logDate,
-      sleep: this.sleepByDate.get(logDate) ?? null,
+      sleep: this.sleepByDate.get(logDate)?.night ?? null,
       restingHr: this.rhrByDate.get(logDate) ?? null,
       steps: stepsByDate.get(logDate) ?? null,
     }));
 
     const nightsFound = this.sleepByDate.size;
     let nightsWithHrv = 0;
-    for (const n of this.sleepByDate.values()) {
-      if (n.avgHrvMs !== null) nightsWithHrv += 1;
+    for (const entry of this.sleepByDate.values()) {
+      if (entry.night.avgHrvMs !== null) nightsWithHrv += 1;
     }
 
     return {
@@ -705,12 +726,13 @@ export class XiaomiAggregatedFitnessStreamParser {
         asFiniteNumber(payload.total_duration);
       if (durationMin === null || durationMin <= 0) return;
 
+      const segTz = mainSeg ? asFiniteNumber(mainSeg.timezone) : null;
       const bedUnix = mainSeg ? asFiniteNumber(mainSeg.bedtime) : null;
       const wakeUnix = mainSeg ? asFiniteNumber(mainSeg.wake_up_time) : null;
       const bedLocal =
-        bedUnix !== null ? formatUnixWithTimezone(bedUnix, null) : null;
+        bedUnix !== null ? formatUnixWithTimezone(bedUnix, segTz) : null;
       const wakeLocal =
-        wakeUnix !== null ? formatUnixWithTimezone(wakeUnix, null) : null;
+        wakeUnix !== null ? formatUnixWithTimezone(wakeUnix, segTz) : null;
 
       const candidate: ParsedSleepNight = {
         logDate,
@@ -720,7 +742,7 @@ export class XiaomiAggregatedFitnessStreamParser {
         bedtimeHhMm: bedLocal?.clockHhMm ?? null,
         waketimeHhMm: wakeLocal?.clockHhMm ?? null,
         avgHrvMs: null,
-        timezoneQuarterHours: null,
+        timezoneQuarterHours: segTz,
         extra: {
           hrvMedian: null,
           minHrv: null,
@@ -822,7 +844,14 @@ export function mergeXiaomiDatasets(
     const r = rawByDate.get(logDate);
     const a = aggByDate.get(logDate);
 
-    const sleep = r?.sleep ?? a?.sleep ?? null;
+    const sleep: ParsedSleepNight | null =
+      r?.sleep && a?.sleep
+        ? {
+            ...r.sleep,
+            bedtimeHhMm: r.sleep.bedtimeHhMm ?? a.sleep.bedtimeHhMm,
+            waketimeHhMm: r.sleep.waketimeHhMm ?? a.sleep.waketimeHhMm,
+          }
+        : r?.sleep ?? a?.sleep ?? null;
     const restingHr = r?.restingHr ?? a?.restingHr ?? null;
     // Aggregierte Mi-Fitness-Tagessumme gewinnt IMMER für Schritte!
     const steps = a?.steps ?? r?.steps ?? null;
