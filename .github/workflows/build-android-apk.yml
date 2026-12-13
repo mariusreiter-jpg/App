@@ -30,6 +30,7 @@ jobs:
           rm -rf android/app/src/main/assets/web
           mkdir -p android/app/src/main/assets/web
           cp -r dist/* android/app/src/main/assets/web/
+          rm -rf android/app/src/main/assets/web/assets/aistudio
 
       - name: Java 17 einrichten
         uses: actions/setup-java@v4

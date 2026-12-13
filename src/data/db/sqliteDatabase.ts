@@ -6,6 +6,7 @@ import {
   type TableDomainGroup,
 } from './schema';
 import { buildExerciseDisplayName, seedDatabaseIfEmpty } from './seed';
+import { syncBuiltInCatalogAndPlans } from './catalogPlansSeed';
 
 /**
  * Lokale SQLite-Datenbank im Browser via sql.js (WASM lokal unter /sql-wasm.wasm)
@@ -190,8 +191,9 @@ export async function getLocalSqliteDb(): Promise<Database> {
 
       const didMigrate = runNonDestructiveMigrations(db);
       const didSeed = seedDatabaseIfEmpty(db);
+      const catalogSync = syncBuiltInCatalogAndPlans(db);
 
-      if (didMigrate || didSeed || !savedBytes) {
+      if (didMigrate || didSeed || catalogSync.applied || !savedBytes) {
         await persistBytes(db.export());
       }
 

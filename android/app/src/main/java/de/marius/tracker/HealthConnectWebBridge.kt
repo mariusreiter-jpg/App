@@ -345,6 +345,7 @@ class HealthConnectWebBridge(
                                             put("startTimeIso", r.startTime.toString())
                                             put("endTimeIso", r.endTime.toString())
                                             put("count", r.count)
+                                            put("sourceApp", r.metadata.dataOrigin.packageName)
                                         }
                                     )
                                 }

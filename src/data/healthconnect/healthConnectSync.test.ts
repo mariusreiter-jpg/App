@@ -328,7 +328,52 @@ async function runTests() {
   assert.equal(readDailyLogSync(db, '2026-12-05').steps, 17457);
   assert.equal(readDailyLogSync(db, '2026-05-16').cardioMinutes, 99);
 
-  // 9. Fremdschlüssel-Integrität prüfen
+  // 9. Multi-App-Schritte (Garmin + Google Fit am selben Tag -> keine Doppelzählung; Garmin & Xiaomi an getrennten Tagen -> beide erhalten)
+  const multiAppStepsPayload: RawHealthConnectPayload = {
+    syncedAtIso: '2026-12-06T09:00:00+01:00',
+    timeZone: 'Europe/Berlin',
+    exerciseSessions: [],
+    sleepSessions: [],
+    steps: [
+      // 04.12.: Garmin (4000 + 6500 = 10500) + Google Fit (9800) -> muss 10500 sein (NICHT 20300!)
+      {
+        startTimeIso: '2026-12-04T08:00:00+01:00',
+        endTimeIso: '2026-12-04T12:00:00+01:00',
+        count: 4000,
+        sourceApp: 'com.garmin.android.apps.connectmobile',
+      },
+      {
+        startTimeIso: '2026-12-04T12:00:00+01:00',
+        endTimeIso: '2026-12-04T20:00:00+01:00',
+        count: 6500,
+        sourceApp: 'com.garmin.android.apps.connectmobile',
+      },
+      {
+        startTimeIso: '2026-12-04T08:00:00+01:00',
+        endTimeIso: '2026-12-04T20:00:00+01:00',
+        count: 9800,
+        sourceApp: 'com.google.android.apps.fitness',
+      },
+      // 06.12.: Mi Fitness (12400)
+      {
+        startTimeIso: '2026-12-06T07:00:00+01:00',
+        endTimeIso: '2026-12-06T21:00:00+01:00',
+        count: 12400,
+        sourceApp: 'com.xiaomi.wearable',
+      },
+    ],
+  };
+  const multiAgg = aggregateHealthConnectRecords(
+    multiAppStepsPayload,
+    new Set(DEFAULT_CARDIO_EXERCISE_TYPES)
+  );
+  assert.equal(multiAgg.days.length, 2);
+  assert.equal(multiAgg.days[0].logDate, '2026-12-04');
+  assert.equal(multiAgg.days[0].steps, 10500, 'Garmin & Google Fit dürfen nicht zusammenaddiert werden');
+  assert.equal(multiAgg.days[1].logDate, '2026-12-06');
+  assert.equal(multiAgg.days[1].steps, 12400, 'Mi Fitness Tag muss ebenfalls erhalten bleiben');
+
+  // 10. Fremdschlüssel-Integrität prüfen
   const fkCheck = db.exec('PRAGMA foreign_key_check;');
   assert.equal(fkCheck.length, 0, 'Keine Fremdschlüssel-Verletzungen');
 

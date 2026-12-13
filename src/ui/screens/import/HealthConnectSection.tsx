@@ -62,6 +62,11 @@ const FITNESS_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
     packageName: 'com.garmin.android.apps.connectmobile',
   },
   {
+    id: 'health_sync',
+    label: 'Health Sync',
+    packageName: 'nl.appyhapps.healthsync',
+  },
+  {
     id: 'samsung',
     label: 'Samsung Health',
     packageName: 'com.sec.android.app.shealth',
@@ -102,6 +107,7 @@ interface SourceFilterOption {
 const KNOWN_SOURCE_PRESETS: ReadonlyArray<SourceFilterOption> = [
   { value: 'com.xiaomi.wearable,com.mi.health', label: 'Nur Mi Fitness (Xiaomi)' },
   { value: 'com.garmin.android.apps.connectmobile', label: 'Nur Garmin Connect' },
+  { value: 'nl.appyhapps.healthsync', label: 'Nur Health Sync (Garmin-Bridge)' },
   { value: 'com.sec.android.app.shealth', label: 'Nur Samsung Health' },
   { value: 'com.google.android.apps.fitness', label: 'Nur Google Fit' },
   { value: 'fi.polar.polarflow', label: 'Nur Polar Flow' },
@@ -277,7 +283,7 @@ export function HealthConnectSection({
     });
     setSourcePrefs(updated);
     setNotice(
-      'Quellen-Filter gespeichert. Tippe unten auf „Jetzt synchronisieren“, um die Werte sofort neu einzulesen.'
+      'Quellen-Filter gespeichert. Tippe unten auf „Alte HC-Werte bereinigen & mit Filter neu laden“, damit alte Werte direkt durch die neue Quelle ersetzt werden.'
     );
   };
 

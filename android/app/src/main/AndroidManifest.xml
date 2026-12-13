@@ -17,6 +17,7 @@
         <package android:name="com.xiaomi.wearable" />
         <package android:name="com.mi.health" />
         <package android:name="com.garmin.android.apps.connectmobile" />
+        <package android:name="nl.appyhapps.healthsync" />
         <package android:name="com.sec.android.app.shealth" />
         <package android:name="com.google.android.apps.fitness" />
         <package android:name="fi.polar.polarflow" />

@@ -195,6 +195,7 @@ export interface RawHcStepsRecord {
   startTimeIso: string; // ISO-8601 mit Offset oder Z
   endTimeIso: string;
   count: number;
+  sourceApp?: string | null;
 }
 
 export interface RawHcSleepStage {
@@ -421,7 +422,9 @@ export function aggregateHealthConnectRecords(
   let recordsRejected = 0;
   let sleepNapsIgnored = 0;
 
-  // 1. Schritte: Tagessumme (lokales Datum von startTime)
+  // 1. Schritte: Pro (Tag, Quell-App) summieren und bei mehreren Apps am selben Tag
+  //    den höchsten Einzel-App-Tageswert nehmen (verhindert Doppelzählung z. B. Garmin + Google Fit)
+  const stepsByDateAndApp = new Map<string, Map<string, number>>();
   for (const rec of payload.steps) {
     recordsTotal += 1;
     const start = formatDateAndTimeInZone(rec.startTimeIso, tz);
@@ -429,8 +432,20 @@ export function aggregateHealthConnectRecords(
       recordsRejected += 1;
       continue;
     }
-    const prev = stepsByDate.get(start.dateIso) ?? 0;
-    stepsByDate.set(start.dateIso, prev + Math.round(rec.count));
+    const appKey = rec.sourceApp?.trim() || '__default__';
+    let byApp = stepsByDateAndApp.get(start.dateIso);
+    if (!byApp) {
+      byApp = new Map<string, number>();
+      stepsByDateAndApp.set(start.dateIso, byApp);
+    }
+    byApp.set(appKey, (byApp.get(appKey) ?? 0) + Math.round(rec.count));
+  }
+  for (const [dateIso, byApp] of stepsByDateAndApp.entries()) {
+    let best = 0;
+    for (const total of byApp.values()) {
+      if (total > best) best = total;
+    }
+    stepsByDate.set(dateIso, best);
   }
 
   // 2. Schlaf: Zusammenhängende Schlaf-Blöcke derselben App (z. B. Garmin / Google Fit
