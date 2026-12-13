@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   HeartPulse,
   Info,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -25,6 +28,7 @@ import {
   getDetectedHealthConnectSources,
   getHealthConnectSourcePrefs,
   getHealthConnectStatusSnapshot,
+  inspectHealthConnectRawDays,
   readNativeHealthConnectPayload,
   saveHealthConnectSourcePrefs,
   syncHealthConnectPayload,
@@ -32,6 +36,7 @@ import {
   triggerOpenHealthConnectSettings,
   type DetectedHealthConnectSource,
   type DetectedHealthConnectSources,
+  type HcRawDayInspection,
   type HealthConnectSourcePrefs,
   type HealthConnectStatusSnapshot,
   type HealthConnectSyncResult,
@@ -178,6 +183,25 @@ function formatTimestampDe(iso: string | null): string {
   return iso;
 }
 
+function formatStepsDe(steps: number): string {
+  return steps.toLocaleString('de-DE');
+}
+
+function formatMinutesDe(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
+}
+
+function formatSourceLabelDe(
+  source: 'manual' | 'health_connect' | 'xiaomi_csv' | null
+): string {
+  if (source === 'manual') return 'Manuell (geschützt)';
+  if (source === 'xiaomi_csv') return 'Xiaomi CSV (hat Vorrang)';
+  if (source === 'health_connect') return 'Health Connect';
+  return 'Keine Quelle';
+}
+
 /**
  * Markenoffene Health-Connect-Sync-Karte:
  * - Kompatibel mit Mi Fitness, Garmin Connect, Samsung Health, Google Fit, Polar, Fitbit u. a.
@@ -206,12 +230,19 @@ export function HealthConnectSection({
       stepsSources: [],
       sleepSources: [],
     });
+  const [sourceFilterDirty, setSourceFilterDirty] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [lastResult, setLastResult] = useState<HealthConnectSyncResult | null>(
     null
   );
   const [notice, setNotice] = useState<string | null>(null);
   const [showPrivacyRationale, setShowPrivacyRationale] = useState(false);
+  const [showRawInspector, setShowRawInspector] = useState(false);
+  const [inspectingRaw, setInspectingRaw] = useState(false);
+  const [rawInspectionSupported, setRawInspectionSupported] = useState(true);
+  const [rawInspectionDays, setRawInspectionDays] = useState<
+    HcRawDayInspection[] | null
+  >(null);
 
   const selectedTracker =
     FITNESS_TRACKER_APPS.find((a) => a.id === selectedTrackerId) ??
@@ -282,9 +313,29 @@ export function HealthConnectSection({
       [field]: nextValue.trim() || null,
     });
     setSourcePrefs(updated);
+    setSourceFilterDirty(true);
     setNotice(
-      'Quellen-Filter gespeichert. Tippe unten auf „Alte HC-Werte bereinigen & mit Filter neu laden“, damit alte Werte direkt durch die neue Quelle ersetzt werden.'
+      'Quellen-Filter gespeichert. Tippe unten auf „Filter anwenden & neu synchronisieren“ – alte Health-Connect-Werte werden dabei automatisch durch die neue Quelle ersetzt (manuelle Werte & Xiaomi-CSV bleiben geschützt).'
     );
+  };
+
+  const handleInspectRawDays = useCallback(async () => {
+    setInspectingRaw(true);
+    try {
+      const result = await inspectHealthConnectRawDays(14);
+      setRawInspectionSupported(result.supported);
+      setRawInspectionDays(result.days);
+    } finally {
+      setInspectingRaw(false);
+    }
+  }, []);
+
+  const handleToggleRawInspector = () => {
+    const nextOpen = !showRawInspector;
+    setShowRawInspector(nextOpen);
+    if (nextOpen && rawInspectionDays === null) {
+      void handleInspectRawDays();
+    }
   };
 
   const handleOpenExternal = (app: ExternalAppOption) => {
@@ -297,6 +348,7 @@ export function HealthConnectSection({
   };
 
   const handleSyncNow = async (clearOldHcFirst = false) => {
+    const shouldClearOldHc = clearOldHcFirst || sourceFilterDirty;
     setSyncing(true);
     setNotice(null);
     try {
@@ -314,22 +366,26 @@ export function HealthConnectSection({
         (bridge?.syncNowWithOptionsJson || bridge?.syncNowJson) &&
         effectiveStatusCode === 'ready'
       ) {
-        const clearedDays = clearOldHcFirst
+        const clearedDays = shouldClearOldHc
           ? await clearHealthConnectTrackerValues()
           : 0;
         const payload = readNativeHealthConnectPayload(sourcePrefs);
         if (payload) {
           const res = await syncHealthConnectPayload(
             payload,
-            clearOldHcFirst
+            shouldClearOldHc
               ? 'Health Connect (Neuaufbau)'
               : 'Health Connect (Manuell)'
           );
           setLastResult(res);
+          setSourceFilterDirty(false);
           await loadSnapshot();
+          if (showRawInspector) {
+            void handleInspectRawDays();
+          }
           onSynced();
           const clearPrefix =
-            clearOldHcFirst && clearedDays > 0
+            shouldClearOldHc && clearedDays > 0
               ? `${clearedDays} alte HC-Tage bereinigt · `
               : '';
           if (res.stepsDaysCount === 0 && res.sleepDaysCount === 0) {
@@ -346,7 +402,7 @@ export function HealthConnectSection({
       }
 
       if (snapshot?.isBrowserPreview) {
-        if (clearOldHcFirst) {
+        if (shouldClearOldHc) {
           await clearHealthConnectTrackerValues();
         }
         const payload = buildBrowserPreviewHcTestPayload();
@@ -355,6 +411,7 @@ export function HealthConnectSection({
           'Health Connect (Browser-Testlauf)'
         );
         setLastResult(res);
+        setSourceFilterDirty(false);
         setPreviewOverride('ready');
         await loadSnapshot();
         onSynced();
@@ -465,11 +522,12 @@ export function HealthConnectSection({
           />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-bold text-ink">
-              Zuerst Tracker- oder Kalorien-App öffnen, dann hier synchronisieren
+              App-Schnellstart (nur zum Öffnen der App)
             </p>
             <p className="mt-0.5 text-[11px] leading-relaxed text-ink-secondary">
-              Alle Apps, die in Android Health Connect schreiben, werden automatisch
-              erkannt — egal ob Xiaomi, Garmin, Samsung oder deine Kalorien-App.
+              Öffnet deine Tracker- oder Kalorien-App, damit sie aktuelle Daten
+              an Health Connect überträgt. Welche App ausgelesen wird, stellst
+              du darunter im Quellen-Filter ein.
             </p>
           </div>
         </div>
@@ -480,7 +538,7 @@ export function HealthConnectSection({
               htmlFor="hc-tracker-app"
               className="mb-1 block text-[10px] font-semibold text-ink-muted"
             >
-              Fitness-Tracker
+              Tracker-App öffnen
             </label>
             <select
               id="hc-tracker-app"
@@ -501,7 +559,7 @@ export function HealthConnectSection({
               htmlFor="hc-nutrition-app"
               className="mb-1 block text-[10px] font-semibold text-ink-muted"
             >
-              Kalorien-App (gegessen)
+              Kalorien-App öffnen
             </label>
             <select
               id="hc-nutrition-app"
@@ -777,9 +835,11 @@ export function HealthConnectSection({
               ? 'Synchronisiere Health Connect …'
               : effectiveStatusCode === 'permissions_missing'
                 ? 'Berechtigungen anfordern'
-                : snapshot?.isBrowserPreview
-                  ? 'Jetzt synchronisieren (Browser-Testdaten)'
-                  : 'Jetzt synchronisieren'}
+                : sourceFilterDirty
+                  ? 'Filter anwenden & neu synchronisieren'
+                  : snapshot?.isBrowserPreview
+                    ? 'Jetzt synchronisieren (Browser-Testdaten)'
+                    : 'Jetzt synchronisieren'}
           </span>
         </button>
 
@@ -793,6 +853,146 @@ export function HealthConnectSection({
             <RefreshCw size={13} aria-hidden="true" />
             <span>Alte HC-Werte bereinigen &amp; mit Filter neu laden</span>
           </button>
+        )}
+
+        {effectiveStatusCode === 'ready' && (
+          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated">
+            <button
+              type="button"
+              onClick={handleToggleRawInspector}
+              className="flex min-h-[var(--spacing-touch)] w-full items-center justify-between gap-2 px-3 text-xs font-semibold text-ink-secondary hover:text-ink"
+            >
+              <span className="flex items-center gap-1.5">
+                <Search size={13} aria-hidden="true" />
+                <span>Health-Connect-Rohdaten prüfen (je App · 14 Tage)</span>
+              </span>
+              {showRawInspector ? (
+                <ChevronUp size={14} aria-hidden="true" />
+              ) : (
+                <ChevronDown size={14} aria-hidden="true" />
+              )}
+            </button>
+
+            {showRawInspector && (
+              <div className="border-t border-[var(--color-divider)] p-2.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-ink-secondary">
+                    Zeigt exakt, welche Zahlen jede App an Health Connect
+                    geschrieben hat vs. was aktuell in deiner Datenbank steht.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={inspectingRaw}
+                    onClick={() => void handleInspectRawDays()}
+                    className="shrink-0 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 py-1 text-[11px] font-semibold text-ink hover:border-[var(--color-accent-border)] disabled:opacity-60"
+                  >
+                    {inspectingRaw ? 'Prüfe …' : 'Neu laden'}
+                  </button>
+                </div>
+
+                {!rawInspectionSupported ? (
+                  <p className="mt-2 text-ink-muted">
+                    Nur in der installierten Android-APK verfügbar.
+                  </p>
+                ) : inspectingRaw && rawInspectionDays === null ? (
+                  <p className="mt-2 text-ink-muted">
+                    Lese Health-Connect-Rohdaten pro App …
+                  </p>
+                ) : rawInspectionDays && rawInspectionDays.length > 0 ? (
+                  <div className="mt-2.5 max-h-[340px] space-y-2 overflow-y-auto pr-0.5">
+                    {rawInspectionDays
+                      .filter(
+                        (d) =>
+                          d.apps.length > 0 ||
+                          d.storedSteps !== null ||
+                          d.storedSleepMinutes !== null
+                      )
+                      .map((day) => (
+                        <div
+                          key={day.dateIso}
+                          className="rounded-[var(--radius-sm)] border border-hairline bg-surface p-2"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-mono text-xs font-bold text-ink tabular-nums">
+                              {formatIsoDateDe(day.dateIso)}
+                            </span>
+                            <span className="font-mono text-[10px] text-ink-muted tabular-nums">
+                              HC Alle Apps: {formatStepsDe(day.allAppsSteps)}
+                            </span>
+                          </div>
+
+                          <p className="mt-1 text-[11px] text-ink-secondary tabular-nums">
+                            <strong className="text-ink">In App:</strong>{' '}
+                            {day.storedSteps !== null
+                              ? `${formatStepsDe(day.storedSteps)} Schr. (${formatSourceLabelDe(day.storedStepsSource)})`
+                              : '–'}
+                            {day.storedSleepMinutes !== null
+                              ? ` · Schlaf ${formatMinutesDe(day.storedSleepMinutes)} (${formatSourceLabelDe(day.storedSleepSource)})`
+                              : ''}
+                          </p>
+
+                          {day.apps.length > 0 ? (
+                            <ul className="mt-1.5 space-y-1 border-t border-[var(--color-divider)] pt-1.5">
+                              {day.apps.map((app) => {
+                                const diffWarning =
+                                  app.rawRecordCount > 0 &&
+                                  app.aggregatedSteps !== app.rawStepsSum;
+                                return (
+                                  <li
+                                    key={`${day.dateIso}-${app.packageName}`}
+                                    className="font-mono text-[10px] leading-snug text-ink-secondary tabular-nums"
+                                  >
+                                    <span className="font-sans font-semibold text-ink">
+                                      {app.label}:
+                                    </span>{' '}
+                                    {formatStepsDe(app.aggregatedSteps)} Schr.
+                                    {app.rawRecordCount > 0 && (
+                                      <span
+                                        className={
+                                          diffWarning
+                                            ? ' text-score-2'
+                                            : ' text-ink-muted'
+                                        }
+                                      >
+                                        {' '}
+                                        (Roh: {formatStepsDe(app.rawStepsSum)} ·{' '}
+                                        {app.rawRecordCount} Bl.
+                                        {app.firstStepTime && app.lastStepTime
+                                          ? ` · ${app.firstStepTime}–${app.lastStepTime}`
+                                          : ''}
+                                        {app.zoneOffsets.length > 0
+                                          ? ` · ${app.zoneOffsets.join('/')}`
+                                          : ''}
+                                        )
+                                      </span>
+                                    )}
+                                    {app.sleepRecordCount > 0 && (
+                                      <span className="text-ink-muted">
+                                        {' '}
+                                        · Schlaf {formatMinutesDe(app.sleepMinutes)}{' '}
+                                        ({app.sleepRecordCount} Bl.)
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          ) : (
+                            <p className="mt-1 text-[10px] text-ink-muted">
+                              Keine Health-Connect-Einträge an diesem Tag.
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-ink-muted">
+                    Keine Einträge in den letzten 14 Tagen gefunden.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         <button

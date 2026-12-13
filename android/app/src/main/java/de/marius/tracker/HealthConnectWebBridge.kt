@@ -14,17 +14,19 @@ import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.Period
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlin.reflect.KClass
 
@@ -63,6 +65,7 @@ class HealthConnectWebBridge(
         )
 
         private const val MAX_PAGES = 50
+        private val HH_MM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     }
 
     @JavascriptInterface
@@ -266,6 +269,170 @@ class HealthConnectWebBridge(
     }
 
     /**
+     * Liefert für die letzten [daysBack] lokalen Tage eine transparente Aufschlüsselung
+     * pro Quell-App aus Health Connect:
+     * - `allAppsSteps`: offizieller Health-Connect-Tageswert über alle Apps (exakte lokale Tagesgrenzen)
+     * - pro App: `aggregatedSteps` (HC AggregateRequest für genau diese App), `rawStepsSum` (Summe der Roh-Records),
+     *   `rawRecordCount`, `firstStepTime`, `lastStepTime`, `zoneOffsets`, sowie Schlafminuten & Schlaf-Blöcke.
+     */
+    @JavascriptInterface
+    fun inspectRawDaySummaryJson(daysBack: Int): String {
+        if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+            return "[]"
+        }
+        val safeDays = daysBack.coerceIn(1, 30)
+        return runBlocking(Dispatchers.IO) {
+            runCatching {
+                val client = HealthConnectClient.getOrCreate(context)
+                val granted = client.permissionController.getGrantedPermissions()
+                val zone = ZoneId.systemDefault()
+                val now = Instant.now()
+                val today = LocalDate.now(zone)
+                val firstDay = today.minusDays((safeDays - 1).toLong())
+                val stepsWindowStart = firstDay.atStartOfDay(zone).toInstant()
+                val sleepWindowStart = firstDay.minusDays(1).atStartOfDay(zone).toInstant()
+
+                val allStepsRecords = if (granted.contains(PERM_STEPS)) {
+                    runCatching {
+                        readAllRecords(
+                            client,
+                            StepsRecord::class,
+                            TimeRangeFilter.between(stepsWindowStart, now),
+                        )
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+
+                val allSleepRecords = if (granted.contains(PERM_SLEEP)) {
+                    runCatching {
+                        readAllRecords(
+                            client,
+                            SleepSessionRecord::class,
+                            TimeRangeFilter.between(sleepWindowStart, now),
+                        )
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+
+                val daysJson = JSONArray()
+                for (offset in 0 until safeDays) {
+                    val day = today.minusDays(offset.toLong())
+                    val dayStart = day.atStartOfDay(zone).toInstant()
+                    val nextDayStart = day.plusDays(1).atStartOfDay(zone).toInstant()
+                    val dayEnd = if (nextDayStart.isAfter(now)) now else nextDayStart
+                    if (!dayEnd.isAfter(dayStart)) continue
+
+                    val dayStepsByPkg = linkedMapOf<String, MutableList<StepsRecord>>()
+                    val overlappingStepPkgs = linkedSetOf<String>()
+                    for (r in allStepsRecords) {
+                        val pkg = r.metadata.dataOrigin.packageName.ifBlank { "unknown" }
+                        if (r.endTime.isAfter(dayStart) && r.startTime.isBefore(dayEnd)) {
+                            overlappingStepPkgs.add(pkg)
+                        }
+                        if (r.startTime.atZone(zone).toLocalDate() == day) {
+                            dayStepsByPkg.getOrPut(pkg) { mutableListOf() }.add(r)
+                        }
+                    }
+
+                    val daySleepByPkg = linkedMapOf<String, MutableList<SleepSessionRecord>>()
+                    for (r in allSleepRecords) {
+                        if (r.endTime.atZone(zone).toLocalDate() == day) {
+                            val pkg = r.metadata.dataOrigin.packageName.ifBlank { "unknown" }
+                            daySleepByPkg.getOrPut(pkg) { mutableListOf() }.add(r)
+                        }
+                    }
+
+                    val allPkgsForDay = linkedSetOf<String>().apply {
+                        addAll(overlappingStepPkgs)
+                        addAll(dayStepsByPkg.keys)
+                        addAll(daySleepByPkg.keys)
+                    }
+
+                    val dayRange = TimeRangeFilter.between(dayStart, dayEnd)
+                    val allAppsSteps = if (granted.contains(PERM_STEPS) && overlappingStepPkgs.isNotEmpty()) {
+                        runCatching {
+                            client.aggregate(
+                                AggregateRequest(
+                                    metrics = setOf(StepsRecord.COUNT_TOTAL),
+                                    timeRangeFilter = dayRange,
+                                )
+                            )[StepsRecord.COUNT_TOTAL] ?: 0L
+                        }.getOrDefault(0L)
+                    } else {
+                        0L
+                    }
+
+                    val appsArr = JSONArray()
+                    for (pkg in allPkgsForDay) {
+                        val stepRecords = dayStepsByPkg[pkg].orEmpty()
+                        val rawStepsSum = stepRecords.sumOf { it.count }
+                        val firstTime = stepRecords.minByOrNull { it.startTime }
+                            ?.startTime?.atZone(zone)?.format(HH_MM_FORMATTER)
+                        val lastTime = stepRecords.maxByOrNull { it.endTime }
+                            ?.endTime?.atZone(zone)?.format(HH_MM_FORMATTER)
+
+                        val offsetsSet = linkedSetOf<String>()
+                        for (r in stepRecords) {
+                            val off = r.startZoneOffset?.toString()
+                            if (!off.isNullOrBlank()) offsetsSet.add(off)
+                        }
+                        val offsetsArr = JSONArray()
+                        for (off in offsetsSet) {
+                            offsetsArr.put(off)
+                        }
+
+                        val aggregatedSteps = if (granted.contains(PERM_STEPS) && overlappingStepPkgs.contains(pkg)) {
+                            runCatching {
+                                client.aggregate(
+                                    AggregateRequest(
+                                        metrics = setOf(StepsRecord.COUNT_TOTAL),
+                                        timeRangeFilter = dayRange,
+                                        dataOriginFilter = setOf(DataOrigin(pkg)),
+                                    )
+                                )[StepsRecord.COUNT_TOTAL] ?: 0L
+                            }.getOrDefault(0L)
+                        } else {
+                            0L
+                        }
+
+                        val sleepRecords = daySleepByPkg[pkg].orEmpty()
+                        val sleepMinutes = sleepRecords.sumOf { r ->
+                            Duration.between(r.startTime, r.endTime).toMinutes().coerceAtLeast(0L)
+                        }
+
+                        appsArr.put(
+                            JSONObject().apply {
+                                put("packageName", pkg)
+                                put("label", resolveAppLabel(pkg))
+                                put("aggregatedSteps", aggregatedSteps)
+                                put("rawStepsSum", rawStepsSum)
+                                put("rawRecordCount", stepRecords.size)
+                                if (firstTime != null) put("firstStepTime", firstTime)
+                                if (lastTime != null) put("lastStepTime", lastTime)
+                                put("zoneOffsets", offsetsArr)
+                                put("sleepMinutes", sleepMinutes)
+                                put("sleepRecordCount", sleepRecords.size)
+                            }
+                        )
+                    }
+
+                    daysJson.put(
+                        JSONObject().apply {
+                            put("dateIso", day.toString())
+                            put("allAppsSteps", allAppsSteps)
+                            put("apps", appsArr)
+                        }
+                    )
+                }
+
+                daysJson.toString()
+            }.getOrDefault("[]")
+        }
+    }
+
+    /**
      * Abwärtskompatibler Aufruf ohne Quellen-Filter.
      */
     @JavascriptInterface
@@ -300,27 +467,31 @@ class HealthConnectWebBridge(
                 val stepsArray = JSONArray()
                 if (granted.contains(PERM_STEPS)) {
                     var aggregatedAdded = 0
-                    runCatching {
-                        val today = LocalDate.now(zone)
-                        val startLocal = today.minusDays(29).atStartOfDay()
-                        val endLocal = LocalDateTime.now(zone).let { current ->
-                            if (current.isAfter(startLocal)) current else startLocal.plusMinutes(1)
-                        }
-                        val buckets = client.aggregateGroupByPeriod(
-                            AggregateGroupByPeriodRequest(
-                                metrics = setOf(StepsRecord.COUNT_TOTAL),
-                                timeRangeFilter = TimeRangeFilter.between(startLocal, endLocal),
-                                timeRangeSlicer = Period.ofDays(1),
-                                dataOriginFilter = stepsOriginFilter,
+                    val today = LocalDate.now(zone)
+                    // Exakte lokale Tagesgrenzen per Instant-AggregateRequest statt LocalDateTime-Perioden-Slicing:
+                    // Verhindert, dass Records mit UTC- oder abweichendem ZoneOffset (z. B. Garmin Connect / Health Sync)
+                    // an der Tagesgrenze abgeschnitten oder in den Nachbartag verschoben werden.
+                    for (daysAgo in 29L downTo 0L) {
+                        val day = today.minusDays(daysAgo)
+                        val dayStart = day.atStartOfDay(zone).toInstant()
+                        val nextDayStart = day.plusDays(1).atStartOfDay(zone).toInstant()
+                        val dayEnd = if (nextDayStart.isAfter(now)) now else nextDayStart
+                        if (!dayEnd.isAfter(dayStart)) continue
+
+                        runCatching {
+                            val aggResult = client.aggregate(
+                                AggregateRequest(
+                                    metrics = setOf(StepsRecord.COUNT_TOTAL),
+                                    timeRangeFilter = TimeRangeFilter.between(dayStart, dayEnd),
+                                    dataOriginFilter = stepsOriginFilter,
+                                )
                             )
-                        )
-                        for (bucket in buckets) {
-                            val totalSteps = bucket.result[StepsRecord.COUNT_TOTAL] ?: 0L
+                            val totalSteps = aggResult[StepsRecord.COUNT_TOTAL] ?: 0L
                             if (totalSteps > 0L) {
                                 stepsArray.put(
                                     JSONObject().apply {
-                                        put("startTimeIso", bucket.startTime.atZone(zone).toInstant().toString())
-                                        put("endTimeIso", bucket.endTime.atZone(zone).toInstant().toString())
+                                        put("startTimeIso", dayStart.toString())
+                                        put("endTimeIso", dayEnd.toString())
                                         put("count", totalSteps)
                                     }
                                 )

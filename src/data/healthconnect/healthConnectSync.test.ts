@@ -21,6 +21,7 @@ import {
 } from './healthConnectTypes';
 import {
   clearHealthConnectTrackerValuesSync,
+  mergeRawHcInspectionWithDbSync,
   readCardioExerciseTypesSync,
   readLastHealthConnectSyncSync,
   saveCardioExerciseTypesSync,
@@ -373,7 +374,62 @@ async function runTests() {
   assert.equal(multiAgg.days[1].logDate, '2026-12-06');
   assert.equal(multiAgg.days[1].steps, 12400, 'Mi Fitness Tag muss ebenfalls erhalten bleiben');
 
-  // 10. Fremdschlüssel-Integrität prüfen
+  // 10. UTC-Instant für lokales Mitternachts-Fenster (Europe/Berlin) + Rohdaten-Inspektion gegen SQLite
+  const utcDayPayload: RawHealthConnectPayload = {
+    syncedAtIso: '2026-12-07T08:00:00+01:00',
+    timeZone: 'Europe/Berlin',
+    steps: [
+      {
+        // 2026-12-02 00:00:00+01:00 == 2026-12-01T23:00:00Z
+        startTimeIso: '2026-12-01T23:00:00Z',
+        endTimeIso: '2026-12-02T23:00:00Z',
+        count: 13449,
+      },
+    ],
+    sleepSessions: [],
+    exerciseSessions: [],
+  };
+  syncHealthConnectPayloadSync(db, utcDayPayload, 'HC UTC-Mitternacht-Test');
+  const dec2Log = readDailyLogSync(db, '2026-12-02');
+  assert.equal(
+    dec2Log.steps,
+    13449,
+    '2026-12-01T23:00:00Z muss exakt auf 2026-12-02 (Europe/Berlin) abgebildet werden'
+  );
+  assert.equal(dec2Log.fieldSources.steps, 'health_connect');
+
+  const inspected = mergeRawHcInspectionWithDbSync(db, [
+    {
+      dateIso: '2026-12-02',
+      allAppsSteps: 13449,
+      apps: [
+        {
+          packageName: 'com.garmin.android.apps.connectmobile',
+          label: 'Garmin Connect',
+          aggregatedSteps: 13449,
+          rawStepsSum: 13449,
+          rawRecordCount: 18,
+          firstStepTime: '06:15',
+          lastStepTime: '23:40',
+          zoneOffsets: ['+01:00'],
+          sleepMinutes: 0,
+          sleepRecordCount: 0,
+        },
+      ],
+    },
+    {
+      dateIso: '2026-12-05',
+      allAppsSteps: 16200,
+      apps: [],
+    },
+  ]);
+  assert.equal(inspected.length, 2);
+  assert.equal(inspected[0].storedSteps, 13449);
+  assert.equal(inspected[0].storedStepsSource, 'health_connect');
+  assert.equal(inspected[1].storedSteps, 17457);
+  assert.equal(inspected[1].storedStepsSource, 'xiaomi_csv');
+
+  // 11. Fremdschlüssel-Integrität prüfen
   const fkCheck = db.exec('PRAGMA foreign_key_check;');
   assert.equal(fkCheck.length, 0, 'Keine Fremdschlüssel-Verletzungen');
 

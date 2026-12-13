@@ -12,6 +12,7 @@ import {
   serializeFieldSourcesJson,
   type AutoCapableDailyFieldKey,
 } from '../daily/types';
+import type { DataSourceType } from '../../ui/components/SourceIcon';
 import {
   getLocalNowIso,
   getLocalTodayIso,
@@ -68,6 +69,37 @@ export interface DetectedHealthConnectSources {
   sleepSources: DetectedHealthConnectSource[];
 }
 
+export interface HcRawAppDayEntry {
+  packageName: string;
+  label: string;
+  aggregatedSteps: number;
+  rawStepsSum: number;
+  rawRecordCount: number;
+  firstStepTime: string | null;
+  lastStepTime: string | null;
+  zoneOffsets: string[];
+  sleepMinutes: number;
+  sleepRecordCount: number;
+}
+
+export interface HcRawNativeDaySummary {
+  dateIso: string;
+  allAppsSteps: number;
+  apps: HcRawAppDayEntry[];
+}
+
+export interface HcRawDayInspection extends HcRawNativeDaySummary {
+  storedSteps: number | null;
+  storedStepsSource: DataSourceType | null;
+  storedSleepMinutes: number | null;
+  storedSleepSource: DataSourceType | null;
+}
+
+export interface HcRawInspectionResult {
+  supported: boolean;
+  days: HcRawDayInspection[];
+}
+
 export interface HealthConnectSourcePrefs {
   /** Leer/null = alle Apps; sonst Package-Name(n), z. B. "com.xiaomi.wearable,com.mi.health" */
   stepsSourcePackage: string | null;
@@ -120,6 +152,7 @@ interface AndroidHealthConnectBridge {
   getSdkStatus?: () => string;
   getGrantedPermissionsJson?: () => string;
   getDetectedSourcesJson?: () => string;
+  inspectRawDaySummaryJson?: (daysBack: number) => string;
   requestPermissions?: () => void;
   syncNowJson?: () => string;
   syncNowWithOptionsJson?: (optionsJson: string) => string;
@@ -181,6 +214,114 @@ export function readNativeHealthConnectPayload(
     return JSON.parse(rawJson) as RawHealthConnectPayload;
   } catch {
     return null;
+  }
+}
+
+export function mergeRawHcInspectionWithDbSync(
+  db: Database,
+  nativeDays: ReadonlyArray<HcRawNativeDaySummary>
+): HcRawDayInspection[] {
+  if (nativeDays.length === 0) return [];
+  const dates = nativeDays.map((d) => d.dateIso);
+  const placeholders = dates.map(() => '?').join(', ');
+  const res = db.exec(
+    `SELECT log_date, steps, sleep_duration_minutes, field_sources_json
+     FROM daily_logs
+     WHERE log_date IN (${placeholders})`,
+    dates
+  );
+
+  const storedMap = new Map<
+    string,
+    {
+      steps: number | null;
+      stepsSource: DataSourceType | null;
+      sleepMinutes: number | null;
+      sleepSource: DataSourceType | null;
+    }
+  >();
+
+  for (const row of res[0]?.values ?? []) {
+    const logDate = String(row[0]);
+    const steps = row[1] !== null && row[1] !== undefined ? Number(row[1]) : null;
+    const sleepMinutes =
+      row[2] !== null && row[2] !== undefined ? Number(row[2]) : null;
+    const parsed = parseFieldSourcesJson(
+      row[3] !== null && row[3] !== undefined ? String(row[3]) : null
+    );
+    storedMap.set(logDate, {
+      steps,
+      stepsSource: parsed.sources.steps ?? null,
+      sleepMinutes,
+      sleepSource: parsed.sources.sleep_duration_minutes ?? null,
+    });
+  }
+
+  return nativeDays.map((day) => {
+    const stored = storedMap.get(day.dateIso);
+    return {
+      ...day,
+      storedSteps: stored?.steps ?? null,
+      storedStepsSource: stored?.stepsSource ?? null,
+      storedSleepMinutes: stored?.sleepMinutes ?? null,
+      storedSleepSource: stored?.sleepSource ?? null,
+    };
+  });
+}
+
+export async function inspectHealthConnectRawDays(
+  daysBack: number = 14
+): Promise<HcRawInspectionResult> {
+  const bridge = getAndroidBridge();
+  if (!bridge?.inspectRawDaySummaryJson) {
+    return { supported: false, days: [] };
+  }
+  try {
+    const raw = bridge.inspectRawDaySummaryJson(daysBack);
+    if (!raw) return { supported: true, days: [] };
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return { supported: true, days: [] };
+
+    const nativeDays: HcRawNativeDaySummary[] = parsed
+      .filter(
+        (d): d is Record<string, unknown> =>
+          Boolean(d && typeof d === 'object' && typeof (d as Record<string, unknown>).dateIso === 'string')
+      )
+      .map((d) => ({
+        dateIso: String(d.dateIso),
+        allAppsSteps: Number(d.allAppsSteps ?? 0),
+        apps: Array.isArray(d.apps)
+          ? d.apps
+              .filter(
+                (a): a is Record<string, unknown> =>
+                  Boolean(a && typeof a === 'object' && typeof (a as Record<string, unknown>).packageName === 'string')
+              )
+              .map((a) => ({
+                packageName: String(a.packageName),
+                label: String(a.label ?? a.packageName),
+                aggregatedSteps: Number(a.aggregatedSteps ?? 0),
+                rawStepsSum: Number(a.rawStepsSum ?? 0),
+                rawRecordCount: Number(a.rawRecordCount ?? 0),
+                firstStepTime:
+                  typeof a.firstStepTime === 'string' ? a.firstStepTime : null,
+                lastStepTime:
+                  typeof a.lastStepTime === 'string' ? a.lastStepTime : null,
+                zoneOffsets: Array.isArray(a.zoneOffsets)
+                  ? a.zoneOffsets.filter((z): z is string => typeof z === 'string')
+                  : [],
+                sleepMinutes: Number(a.sleepMinutes ?? 0),
+                sleepRecordCount: Number(a.sleepRecordCount ?? 0),
+              }))
+          : [],
+      }));
+
+    const db = await getLocalSqliteDb();
+    return {
+      supported: true,
+      days: mergeRawHcInspectionWithDbSync(db, nativeDays),
+    };
+  } catch {
+    return { supported: true, days: [] };
   }
 }
 
