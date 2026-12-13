@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
   Check,
   ChevronDown,
   ChevronUp,
@@ -17,6 +14,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
+import {
+  DraggableCardBoard,
+  type DraggableBoardItem,
+} from '../components/DraggableCardBoard';
 import { MuscleGroupIllustration } from '../components/MuscleAnatomyVisual';
 import { PlateCalculatorModal } from '../components/PlateCalculatorModal';
 import { formatDecimalDe, formatIsoDateDe } from '../format/deFormat';
@@ -289,7 +290,6 @@ export function TrainingScreen({
   const [allExercises, setAllExercises] = useState<ExerciseRecord[]>([]);
   const [machines, setMachines] = useState<MachineRecord[]>([]);
   const [expandedDayId, setExpandedDayId] = useState<number | null>(null);
-  const [reorderDaysMode, setReorderDaysMode] = useState(false);
   const [plateCalcOpen, setPlateCalcOpen] = useState(false);
   const [busySplitActionId, setBusySplitActionId] = useState<string | null>(null);
   const [confirmDeleteSplitId, setConfirmDeleteSplitId] = useState<number | null>(
@@ -426,15 +426,24 @@ export function TrainingScreen({
     setBuilderState({ open: false });
   };
 
-  const handleMoveRotationDay = async (dayIdx: number, delta: -1 | 1) => {
+  const handleCommitStartBoardOrder = async (orderedIds: string[]) => {
     if (!plan) return;
-    const targetIdx = dayIdx + delta;
-    if (targetIdx < 0 || targetIdx >= plan.rotationDays.length) return;
-    const reordered = [...plan.rotationDays];
-    const [moved] = reordered.splice(dayIdx, 1);
-    reordered.splice(targetIdx, 0, moved);
+    const orderedDayIds = orderedIds
+      .filter((id) => id.startsWith('day-'))
+      .map((id) => Number(id.slice(4)))
+      .filter((n) => Number.isFinite(n));
 
-    // Sofort optimistisch aktualisieren und dauerhaft in SQLite sichern
+    if (orderedDayIds.length !== plan.rotationDays.length) return;
+    const currentOrder = plan.rotationDays.map((d) => d.id);
+    const changed = orderedDayIds.some((id, idx) => id !== currentOrder[idx]);
+    if (!changed) return;
+
+    const byId = new Map(plan.rotationDays.map((d) => [d.id, d]));
+    const reordered = orderedDayIds
+      .map((id) => byId.get(id))
+      .filter((d): d is RotationDayRecord => Boolean(d));
+    if (reordered.length !== plan.rotationDays.length) return;
+
     setPlan({
       ...plan,
       rotationDays: reordered.map((d, idx) => ({ ...d, dayIndex: idx + 1 })),
@@ -703,31 +712,6 @@ export function TrainingScreen({
 
       {subView === 'start' ? (
         <>
-          {plan && plan.rotationDays.length > 1 && (
-            <div className="mb-2.5 flex items-center justify-between gap-2 px-0.5">
-              <span className="text-[11px] font-medium text-ink-muted">
-                {reorderDaysMode
-                  ? 'Tippe ↑ / ↓, um die Trainingstage zu sortieren.'
-                  : `${plan.rotationDays.length} Trainingstage im aktiven Split`}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setReorderDaysMode((v) => !v);
-                  setExpandedDayId(null);
-                }}
-                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-[11px] font-semibold transition-colors ${
-                  reorderDaysMode
-                    ? 'border-[var(--color-accent-border)] bg-accent text-white'
-                    : 'border-hairline bg-surface text-ink-secondary hover:text-white'
-                }`}
-              >
-                <ArrowUpDown size={13} aria-hidden="true" />
-                <span>{reorderDaysMode ? 'Fertig' : 'Reihenfolge'}</span>
-              </button>
-            </div>
-          )}
-
           <div className="flex flex-1 flex-col gap-3">
             {loading && !plan ? (
               <AppCard>
@@ -735,222 +719,219 @@ export function TrainingScreen({
                   Lade Trainingsplan aus SQLite …
                 </p>
               </AppCard>
-            ) : (
-              plan?.rotationDays.map((day, dayIdx) => {
-                const expanded = !reorderDaysMode && expandedDayId === day.id;
-                const totalExercises = day.templates.reduce(
-                  (sum, t) => sum + t.items.length,
-                  0
-                );
-                const totalSets = day.templates.reduce(
-                  (sum, t) => sum + t.items.reduce((s, i) => s + i.targetSets, 0),
-                  0
-                );
-                const blockNames =
-                  day.templates.length > 0
-                    ? day.templates.map((t) => t.name).join(' + ')
-                    : 'Kein Block zugeordnet';
+            ) : plan ? (
+              <DraggableCardBoard
+                storageKey={`train_thrive_training_start_${plan.program.id}`}
+                gapClass="gap-3"
+                onCommitOrder={(orderedIds) => {
+                  void handleCommitStartBoardOrder(orderedIds);
+                }}
+                items={[
+                  ...plan.rotationDays.map((day): DraggableBoardItem => {
+                    const expanded = expandedDayId === day.id;
+                    const totalExercises = day.templates.reduce(
+                      (sum, t) => sum + t.items.length,
+                      0
+                    );
+                    const totalSets = day.templates.reduce(
+                      (sum, t) =>
+                        sum + t.items.reduce((s, i) => s + i.targetSets, 0),
+                      0
+                    );
+                    const blockNames =
+                      day.templates.length > 0
+                        ? day.templates.map((t) => t.name).join(' + ')
+                        : 'Kein Block zugeordnet';
 
-                return (
-                  <AppCard
-                    key={day.id}
-                    className={`overflow-hidden p-0 ${
-                      reorderDaysMode
-                        ? 'border-[var(--color-accent-border)]/45'
-                        : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 p-3">
-                      <button
-                        type="button"
-                        disabled={reorderDaysMode}
-                        onClick={() =>
-                          setExpandedDayId((prev) =>
-                            prev === day.id ? null : day.id
-                          )
-                        }
-                        className="flex min-h-[var(--spacing-touch)] min-w-0 flex-1 items-center justify-between gap-2 text-left"
-                      >
-                        <div className="min-w-0">
-                          <span className="block truncate font-display text-base font-bold text-ink">
-                            {reorderDaysMode && (
-                              <span className="mr-1.5 font-mono text-xs text-accent tabular-nums">
-                                {dayIdx + 1}.
-                              </span>
-                            )}
-                            {day.label}
-                          </span>
-                          <span className="mt-0.5 block truncate text-xs text-ink-secondary">
-                            {blockNames}
-                          </span>
-                          <span className="mt-0.5 block font-mono text-[11px] text-ink-muted tabular-nums">
-                            {totalExercises} Übungen · {totalSets} Zielsätze
-                          </span>
-                        </div>
-                        {!reorderDaysMode &&
-                          (expanded ? (
-                            <ChevronUp
-                              size={18}
-                              className="shrink-0 text-ink-muted"
-                            />
-                          ) : (
-                            <ChevronDown
-                              size={18}
-                              className="shrink-0 text-ink-muted"
-                            />
-                          ))}
-                      </button>
-
-                      {reorderDaysMode ? (
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={dayIdx === 0}
-                            onClick={() =>
-                              void handleMoveRotationDay(dayIdx, -1)
-                            }
-                            aria-label={`${day.label} nach oben`}
-                            className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated text-ink disabled:opacity-25"
-                          >
-                            <ArrowUp size={16} />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={dayIdx === plan.rotationDays.length - 1}
-                            onClick={() =>
-                              void handleMoveRotationDay(dayIdx, 1)
-                            }
-                            aria-label={`${day.label} nach unten`}
-                            className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated text-ink disabled:opacity-25"
-                          >
-                            <ArrowDown size={16} />
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setBuilderState({ open: true, editingDay: day })
-                            }
-                            aria-label={`${day.label} anpassen`}
-                            className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated text-ink-secondary hover:text-ink"
-                          >
-                            <Pencil size={16} />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void handleStartDay(day)}
-                            className="flex min-h-[var(--spacing-touch)] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-accent px-3.5 text-xs font-bold text-ink-on-accent shadow-[var(--shadow-accent-ring)] hover:opacity-95"
-                          >
-                            <Play
-                              size={14}
-                              strokeWidth={2.5}
-                              aria-hidden="true"
-                            />
-                            <span>Start</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-
-                    {/* Aufklappbare Übungsvorschau */}
-                    {expanded && (
-                      <div className="border-t border-[var(--color-divider)] bg-oled px-3.5 py-2.5">
-                        {day.templates.length === 0 ? (
-                          <p className="text-xs text-ink-muted">
-                            Tippe auf das Stift-Symbol, um Blöcke zuzuweisen.
-                          </p>
-                        ) : (
-                          <div className="space-y-2.5">
-                            {day.templates.map((tmpl) => (
-                              <div key={tmpl.id}>
-                                <p className="mb-1 text-[11px] font-semibold tracking-wide text-accent-secondary uppercase">
-                                  Block · {tmpl.name}
-                                </p>
-                                <ol className="space-y-1.5">
-                                  {tmpl.items.map((item, idx) => (
-                                    <li
-                                      key={item.id}
-                                      className="flex items-center justify-between gap-2.5 text-xs"
-                                    >
-                                      <div className="flex min-w-0 items-center gap-2">
-                                        <MuscleGroupIllustration
-                                          muscleName={item.muscleGroupName}
-                                          size="xs"
-                                        />
-                                        <div className="min-w-0">
-                                          <span className="block truncate font-medium text-ink">
-                                            <span className="mr-1 font-mono text-[11px] text-ink-muted tabular-nums">
-                                              {idx + 1}.
-                                            </span>
-                                            {item.exerciseDisplayName}
-                                          </span>
-                                          <span className="block text-[10px] text-ink-muted">
-                                            {item.muscleGroupName}
-                                          </span>
-                                        </div>
-                                      </div>
-                                      <span className="shrink-0 font-mono text-[11px] font-semibold text-ink-secondary tabular-nums">
-                                        {item.targetSets}×{' '}
-                                        {formatRepTargetSummary(
-                                          item.repMin,
-                                          item.repMax,
-                                          item.setScheme
-                                        )}
-                                      </span>
-                                    </li>
-                                  ))}
-                                </ol>
+                    return {
+                      id: `day-${day.id}`,
+                      label: day.label,
+                      render: (dragHandle) => (
+                        <AppCard className="overflow-hidden p-0">
+                          <div className="flex items-center gap-1.5 py-3 pr-3 pl-2">
+                            {dragHandle}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedDayId((prev) =>
+                                  prev === day.id ? null : day.id
+                                )
+                              }
+                              className="flex min-h-[var(--spacing-touch)] min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                            >
+                              <div className="min-w-0">
+                                <span className="block truncate font-display text-base font-bold text-ink">
+                                  {day.label}
+                                </span>
+                                <span className="mt-0.5 block truncate text-xs text-ink-secondary">
+                                  {blockNames}
+                                </span>
+                                <span className="mt-0.5 block font-mono text-[11px] text-ink-muted tabular-nums">
+                                  {totalExercises} Übungen · {totalSets} Zielsätze
+                                </span>
                               </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </AppCard>
-                );
-              })
-            )}
+                              {expanded ? (
+                                <ChevronUp
+                                  size={18}
+                                  className="shrink-0 text-ink-muted"
+                                />
+                              ) : (
+                                <ChevronDown
+                                  size={18}
+                                  className="shrink-0 text-ink-muted"
+                                />
+                              )}
+                            </button>
 
-            {/* Letzte abgeschlossene Workouts */}
-            {recentWorkouts.length > 0 && (
-              <div className="mt-2 space-y-2">
-                <h2 className="px-0.5 font-display text-sm font-bold text-ink-secondary">
-                  Zuletzt absolviert
-                </h2>
-                {recentWorkouts.map((w) => (
-                  <AppCard key={w.id} className="p-3">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate font-display text-sm font-bold text-ink">
-                        {w.title}
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
-                        {formatIsoDateDe(w.workoutDate)}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2 text-xs text-ink-secondary">
-                      <span className="font-mono tabular-nums">
-                        {w.workingSetCount ?? 0} Arbeitssätze ·{' '}
-                        {formatDecimalDe(w.totalVolumeKg ?? 0, 0)} kg
-                      </span>
-                      {w.strengthPerformanceRating !== null && (
-                        <span className="inline-flex items-center gap-1 font-mono font-semibold text-headline tabular-nums">
-                          <Star size={12} aria-hidden="true" />
-                          <span>{w.strengthPerformanceRating}/5</span>
-                        </span>
-                      )}
-                    </div>
-                    {w.workoutNotes && (
-                      <p className="mt-1 text-[11px] text-ink-muted">
-                        Hinweis: {w.workoutNotes}
-                      </p>
-                    )}
-                  </AppCard>
-                ))}
-              </div>
-            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBuilderState({ open: true, editingDay: day })
+                              }
+                              aria-label={`${day.label} anpassen`}
+                              className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated text-ink-secondary hover:text-ink"
+                            >
+                              <Pencil size={16} />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void handleStartDay(day)}
+                              className="flex min-h-[var(--spacing-touch)] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-accent px-3.5 text-xs font-bold text-ink-on-accent shadow-[var(--shadow-accent-ring)] hover:opacity-95"
+                            >
+                              <Play
+                                size={14}
+                                strokeWidth={2.5}
+                                aria-hidden="true"
+                              />
+                              <span>Start</span>
+                            </button>
+                          </div>
+
+                          {/* Aufklappbare Übungsvorschau */}
+                          {expanded && (
+                            <div className="border-t border-[var(--color-divider)] bg-oled px-3.5 py-2.5">
+                              {day.templates.length === 0 ? (
+                                <p className="text-xs text-ink-muted">
+                                  Tippe auf das Stift-Symbol, um Blöcke zuzuweisen.
+                                </p>
+                              ) : (
+                                <div className="space-y-2.5">
+                                  {day.templates.map((tmpl) => (
+                                    <div key={tmpl.id}>
+                                      <p className="mb-1 text-[11px] font-semibold tracking-wide text-accent-secondary uppercase">
+                                        Block · {tmpl.name}
+                                      </p>
+                                      <ol className="space-y-1.5">
+                                        {tmpl.items.map((item, idx) => (
+                                          <li
+                                            key={item.id}
+                                            className="flex items-center justify-between gap-2.5 text-xs"
+                                          >
+                                            <div className="flex min-w-0 items-center gap-2">
+                                              <MuscleGroupIllustration
+                                                muscleName={item.muscleGroupName}
+                                                size="xs"
+                                              />
+                                              <div className="min-w-0">
+                                                <span className="block truncate font-medium text-ink">
+                                                  <span className="mr-1 font-mono text-[11px] text-ink-muted tabular-nums">
+                                                    {idx + 1}.
+                                                  </span>
+                                                  {item.exerciseDisplayName}
+                                                </span>
+                                                <span className="block text-[10px] text-ink-muted">
+                                                  {item.muscleGroupName}
+                                                </span>
+                                              </div>
+                                            </div>
+                                            <span className="shrink-0 font-mono text-[11px] font-semibold text-ink-secondary tabular-nums">
+                                              {item.targetSets}×{' '}
+                                              {formatRepTargetSummary(
+                                                item.repMin,
+                                                item.repMax,
+                                                item.setScheme
+                                              )}
+                                            </span>
+                                          </li>
+                                        ))}
+                                      </ol>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </AppCard>
+                      ),
+                    };
+                  }),
+                  ...(recentWorkouts.length > 0
+                    ? [
+                        {
+                          id: 'recent_workouts',
+                          label: 'Zuletzt absolviert',
+                          render: (dragHandle) => (
+                            <AppCard className="space-y-2.5 p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  {dragHandle}
+                                  <h2 className="truncate font-display text-sm font-bold text-ink">
+                                    Zuletzt absolviert
+                                  </h2>
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
+                                  {recentWorkouts.length}
+                                </span>
+                              </div>
+                              <div className="space-y-2">
+                                {recentWorkouts.map((w) => (
+                                  <div
+                                    key={w.id}
+                                    className="rounded-[var(--radius-control)] border border-hairline bg-oled p-2.5"
+                                  >
+                                    <div className="flex items-baseline justify-between gap-2">
+                                      <span className="truncate font-display text-sm font-bold text-ink">
+                                        {w.title}
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
+                                        {formatIsoDateDe(w.workoutDate)}
+                                      </span>
+                                    </div>
+                                    <div className="mt-1 flex items-center justify-between gap-2 text-xs text-ink-secondary">
+                                      <span className="font-mono tabular-nums">
+                                        {w.workingSetCount ?? 0} Arbeitssätze ·{' '}
+                                        {formatDecimalDe(
+                                          w.totalVolumeKg ?? 0,
+                                          0
+                                        )}{' '}
+                                        kg
+                                      </span>
+                                      {w.strengthPerformanceRating !== null && (
+                                        <span className="inline-flex items-center gap-1 font-mono font-semibold text-headline tabular-nums">
+                                          <Star size={12} aria-hidden="true" />
+                                          <span>
+                                            {w.strengthPerformanceRating}/5
+                                          </span>
+                                        </span>
+                                      )}
+                                    </div>
+                                    {w.workoutNotes && (
+                                      <p className="mt-1 text-[11px] text-ink-muted">
+                                        Hinweis: {w.workoutNotes}
+                                      </p>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </AppCard>
+                          ),
+                        } satisfies DraggableBoardItem,
+                      ]
+                    : []),
+                ]}
+              />
+            ) : null}
           </div>
 
           {/* Einhändige Aktionen im unteren Bildschirmdrittel */}
@@ -989,136 +970,159 @@ export function TrainingScreen({
               </span>
             </div>
 
-            {allSplits.map((split) => {
-              const isActive = split.program.isActive;
-              const isConfirmingDel = confirmDeleteSplitId === split.program.id;
-              return (
-                <AppCard
-                  key={split.program.id}
-                  className={
-                    isActive
-                      ? 'space-y-2.5 border-[var(--color-accent-border)]'
-                      : 'space-y-2.5'
-                  }
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h3 className="truncate font-display text-base font-bold text-white">
-                          {split.program.name}
-                        </h3>
-                        {isActive && (
-                          <span className="shrink-0 font-mono text-[11px] font-bold text-accent">
-                            Aktiv
-                          </span>
-                        )}
+            <DraggableCardBoard
+              storageKey="train_thrive_training_splits_pool"
+              gapClass="gap-3"
+              items={allSplits.map((split): DraggableBoardItem => {
+                const isActive = split.program.isActive;
+                const isConfirmingDel = confirmDeleteSplitId === split.program.id;
+                return {
+                  id: `split-${split.program.id}`,
+                  label: split.program.name,
+                  render: (dragHandle) => (
+                    <AppCard
+                      className={
+                        isActive
+                          ? 'space-y-2.5 border-[var(--color-accent-border)]'
+                          : 'space-y-2.5'
+                      }
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-start gap-1.5">
+                          {dragHandle}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <h3 className="truncate font-display text-base font-bold text-white">
+                                {split.program.name}
+                              </h3>
+                              {isActive && (
+                                <span className="shrink-0 font-mono text-[11px] font-bold text-accent">
+                                  Aktiv
+                                </span>
+                              )}
+                            </div>
+                            {split.program.notes && (
+                              <p className="mt-0.5 text-xs text-ink-secondary">
+                                {split.program.notes}
+                              </p>
+                            )}
+                            <p className="mt-1 text-xs text-ink-secondary">
+                              {split.dayLabels.length > 0
+                                ? split.dayLabels.join(' · ')
+                                : 'Noch keine Trainingstage'}
+                            </p>
+                            <p className="mt-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
+                              {split.dayCount}{' '}
+                              {split.dayCount === 1 ? 'Tag' : 'Tage'} ·{' '}
+                              {split.exerciseCount} Übungen ·{' '}
+                              {split.totalTargetSets} Zielsätze
+                            </p>
+                          </div>
+                        </div>
                       </div>
-                      {split.program.notes && (
-                        <p className="mt-0.5 text-xs text-ink-secondary">
-                          {split.program.notes}
-                        </p>
-                      )}
-                      <p className="mt-1 text-xs text-ink-secondary">
-                        {split.dayLabels.length > 0
-                          ? split.dayLabels.join(' · ')
-                          : 'Noch keine Trainingstage'}
-                      </p>
-                      <p className="mt-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
-                        {split.dayCount}{' '}
-                        {split.dayCount === 1 ? 'Tag' : 'Tage'} ·{' '}
-                        {split.exerciseCount} Übungen · {split.totalTargetSets}{' '}
-                        Zielsätze
-                      </p>
-                    </div>
-                  </div>
 
-                  {isConfirmingDel ? (
-                    <div className="space-y-2 rounded-[12px] border border-[var(--color-score-1)] bg-oled p-2.5">
-                      <p className="text-xs text-ink">
-                        Split „{split.program.name}“ aus dem Pool entfernen?
-                        Bereits geloggte Workouts bleiben vollständig erhalten.
-                      </p>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteSplitId(null)}
-                          className="min-h-[40px] rounded-[10px] border border-hairline bg-surface text-xs font-semibold text-ink-secondary"
-                        >
-                          Abbrechen
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busySplitActionId === `del-${split.program.id}`}
-                          onClick={() => void handleDeleteSplit(split.program.id)}
-                          className="min-h-[40px] rounded-[10px] bg-[var(--color-score-1)] text-xs font-bold text-oled"
-                        >
-                          Ja, löschen
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--color-divider)] pt-2.5">
-                      {!isActive ? (
-                        <button
-                          type="button"
-                          disabled={
-                            busySplitActionId === `activate-${split.program.id}`
-                          }
-                          onClick={() => void handleActivateSplit(split.program.id)}
-                          className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-accent px-3 text-xs font-bold text-ink-on-accent"
-                        >
-                          <Check size={14} strokeWidth={2.5} />
-                          <span>Aktivieren</span>
-                        </button>
+                      {isConfirmingDel ? (
+                        <div className="space-y-2 rounded-[12px] border border-[var(--color-score-1)] bg-oled p-2.5">
+                          <p className="text-xs text-ink">
+                            Split „{split.program.name}“ aus dem Pool entfernen?
+                            Bereits geloggte Workouts bleiben vollständig erhalten.
+                          </p>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteSplitId(null)}
+                              className="min-h-[40px] rounded-[10px] border border-hairline bg-surface text-xs font-semibold text-ink-secondary"
+                            >
+                              Abbrechen
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                busySplitActionId === `del-${split.program.id}`
+                              }
+                              onClick={() =>
+                                void handleDeleteSplit(split.program.id)
+                              }
+                              className="min-h-[40px] rounded-[10px] bg-[var(--color-score-1)] text-xs font-bold text-oled"
+                            >
+                              Ja, löschen
+                            </button>
+                          </div>
+                        </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setSubView('start')}
-                          className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-bold text-accent"
-                        >
-                          <Play size={13} strokeWidth={2.5} />
-                          <span>Tage öffnen</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--color-divider)] pt-2.5">
+                          {!isActive ? (
+                            <button
+                              type="button"
+                              disabled={
+                                busySplitActionId ===
+                                `activate-${split.program.id}`
+                              }
+                              onClick={() =>
+                                void handleActivateSplit(split.program.id)
+                              }
+                              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-accent px-3 text-xs font-bold text-ink-on-accent"
+                            >
+                              <Check size={14} strokeWidth={2.5} />
+                              <span>Aktivieren</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setSubView('start')}
+                              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-bold text-accent"
+                            >
+                              <Play size={13} strokeWidth={2.5} />
+                              <span>Tage öffnen</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={
+                              busySplitActionId === `edit-${split.program.id}`
+                            }
+                            onClick={() => void handleEditSplit(split.program.id)}
+                            aria-label={`${split.program.name} bearbeiten`}
+                            className="flex min-h-[40px] items-center gap-1 rounded-[10px] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-secondary hover:text-white"
+                          >
+                            <Pencil size={13} />
+                            <span>Bearbeiten</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={
+                              busySplitActionId === `dup-${split.program.id}`
+                            }
+                            onClick={() =>
+                              void handleDuplicateSplit(split.program.id)
+                            }
+                            aria-label={`${split.program.name} kopieren`}
+                            className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated text-ink-secondary hover:text-white"
+                          >
+                            <Copy size={14} />
+                          </button>
+
+                          {allSplits.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteSplitId(split.program.id)
+                              }
+                              aria-label={`${split.program.name} löschen`}
+                              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated text-ink-muted hover:text-[var(--color-score-1)]"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
                       )}
-
-                      <button
-                        type="button"
-                        disabled={busySplitActionId === `edit-${split.program.id}`}
-                        onClick={() => void handleEditSplit(split.program.id)}
-                        aria-label={`${split.program.name} bearbeiten`}
-                        className="flex min-h-[40px] items-center gap-1 rounded-[10px] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-secondary hover:text-white"
-                      >
-                        <Pencil size={13} />
-                        <span>Bearbeiten</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={busySplitActionId === `dup-${split.program.id}`}
-                        onClick={() => void handleDuplicateSplit(split.program.id)}
-                        aria-label={`${split.program.name} kopieren`}
-                        className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated text-ink-secondary hover:text-white"
-                      >
-                        <Copy size={14} />
-                      </button>
-
-                      {allSplits.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmDeleteSplitId(split.program.id)
-                          }
-                          aria-label={`${split.program.name} löschen`}
-                          className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated text-ink-muted hover:text-[var(--color-score-1)]"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </AppCard>
-              );
-            })}
+                    </AppCard>
+                  ),
+                };
+              })}
+            />
           </section>
 
           {/* Primäre Aktion: Eigenen kompletten Split zusammenstellen */}
@@ -1145,35 +1149,46 @@ export function TrainingScreen({
               </p>
             </div>
 
-            {SPLIT_PRESETS.map((preset) => {
-              const busy = busySplitActionId === `preset-${preset.id}`;
-              return (
-                <AppCard key={preset.id} className="p-3">
-                  <div className="flex items-center justify-between gap-2.5">
-                    <div className="min-w-0">
-                      <p className="truncate font-display text-sm font-bold text-white">
-                        {preset.name}
-                      </p>
-                      <p className="mt-0.5 truncate text-xs text-ink-secondary">
-                        {preset.subtitle}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-ink-muted">
-                        {preset.notes}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleAddPresetToPool(preset)}
-                      className="flex min-h-[42px] shrink-0 items-center gap-1 rounded-[12px] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-bold text-accent hover:bg-accent hover:text-white disabled:opacity-50"
-                    >
-                      <Plus size={14} />
-                      <span>{busy ? '…' : 'Speichern'}</span>
-                    </button>
-                  </div>
-                </AppCard>
-              );
-            })}
+            <DraggableCardBoard
+              storageKey="train_thrive_training_presets"
+              gapClass="gap-3"
+              items={SPLIT_PRESETS.map((preset): DraggableBoardItem => {
+                const busy = busySplitActionId === `preset-${preset.id}`;
+                return {
+                  id: `preset-${preset.id}`,
+                  label: preset.name,
+                  render: (dragHandle) => (
+                    <AppCard className="p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-start gap-1.5">
+                          {dragHandle}
+                          <div className="min-w-0">
+                            <p className="truncate font-display text-sm font-bold text-white">
+                              {preset.name}
+                            </p>
+                            <p className="mt-0.5 truncate text-xs text-ink-secondary">
+                              {preset.subtitle}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-ink-muted">
+                              {preset.notes}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleAddPresetToPool(preset)}
+                          className="flex min-h-[42px] shrink-0 items-center gap-1 rounded-[12px] border border-[var(--color-accent-border)] bg-accent-soft px-3 text-xs font-bold text-accent hover:bg-accent hover:text-white disabled:opacity-50"
+                        >
+                          <Plus size={14} />
+                          <span>{busy ? '…' : 'Speichern'}</span>
+                        </button>
+                      </div>
+                    </AppCard>
+                  ),
+                };
+              })}
+            />
           </section>
         </div>
       )}

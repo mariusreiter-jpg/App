@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -24,6 +24,7 @@ import {
 interface BackupSettingsSectionProps {
   diagnostics: DatabaseDiagnostics | null;
   onAppRestart: () => void;
+  dragHandle?: ReactNode;
 }
 
 /**
@@ -33,6 +34,7 @@ interface BackupSettingsSectionProps {
 export function BackupSettingsSection({
   diagnostics,
   onAppRestart,
+  dragHandle,
 }: BackupSettingsSectionProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -147,13 +149,14 @@ export function BackupSettingsSection({
     <>
       <AppCard>
         <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-start gap-1.5">
+            {dragHandle}
             <HardDrive
-              className="h-4 w-4 text-accent"
+              className="mt-0.5 h-4 w-4 shrink-0 text-accent"
               strokeWidth={1.9}
               aria-hidden="true"
             />
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-base font-bold text-ink">
                 Backup (SQLite lokal)
               </h2>

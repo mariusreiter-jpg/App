@@ -49,7 +49,7 @@ export interface XiaomiImportPreview {
 
 export interface ImportBatchRecord {
   id: number;
-  source: 'xiaomi_csv' | 'health_connect';
+  source: 'xiaomi_csv' | 'health_connect' | 'garmin_export';
   fileName: string | null;
   importedAt: string;
   dateFrom: string | null;
@@ -376,18 +376,29 @@ export function listImportBatchesSync(
 
   return (res[0]?.values ?? []).map((row) => {
     let summaryNote: string | null = null;
+    let provider: string | null = null;
     if (row[9]) {
       try {
-        const parsed = JSON.parse(String(row[9])) as { summary?: string };
+        const parsed = JSON.parse(String(row[9])) as {
+          summary?: string;
+          provider?: string;
+        };
         summaryNote = parsed.summary ?? null;
+        provider = parsed.provider ?? null;
       } catch {
         summaryNote = null;
       }
     }
+    const resolvedSource: ImportBatchRecord['source'] =
+      provider === 'garmin_export'
+        ? 'garmin_export'
+        : String(row[1]) === 'health_connect'
+          ? 'health_connect'
+          : 'xiaomi_csv';
+
     return {
       id: Number(row[0]),
-      source:
-        String(row[1]) === 'health_connect' ? 'health_connect' : 'xiaomi_csv',
+      source: resolvedSource,
       fileName: row[2] ? String(row[2]) : null,
       importedAt: String(row[3] ?? ''),
       dateFrom: row[4] ? String(row[4]) : null,

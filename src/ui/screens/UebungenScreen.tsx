@@ -8,6 +8,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
+import {
+  DraggableCardBoard,
+  type DraggableBoardItem,
+} from '../components/DraggableCardBoard';
 import { MuscleGroupIllustration } from '../components/MuscleAnatomyVisual';
 import { OptionalFieldDisplay } from '../components/OptionalFieldInput';
 import {
@@ -470,38 +474,50 @@ export function UebungenScreen({
             ) : currentStep === 1 ? (
               /* TAP 1: Muskelgruppe mit Anatomie-Illustration + eigene Gruppe anlegen */
               <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-2.5">
-                  {muscleGroups.map((mg) => {
+                <DraggableCardBoard
+                  storageKey="train_thrive_uebungen_muscles"
+                  forceTwoColumns
+                  gapClass="gap-2.5"
+                  items={muscleGroups.map((mg): DraggableBoardItem => {
                     const count = filteredExercises.filter(
                       (e) => e.primaryMuscleGroupId === mg.id
                     ).length;
-                    return (
-                      <button
-                        key={mg.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedMuscleGroupId(mg.id);
-                          setSelectedMovement(null);
-                        }}
-                        className="flex min-h-[82px] items-center gap-2.5 rounded-[var(--radius-control)] border border-hairline bg-surface px-2.5 py-2 text-left transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-accent"
-                      >
-                        <MuscleGroupIllustration muscleName={mg.name} size="md" />
-                        <div className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-semibold text-ink">
-                            {mg.name}
-                          </span>
-                          <span className="mt-0.5 block font-mono text-[11px] text-ink-muted tabular-nums">
-                            {count} {count === 1 ? 'Übung' : 'Übungen'}
-                          </span>
+                    return {
+                      id: `mg-${mg.id}`,
+                      label: mg.name,
+                      render: (dragHandle) => (
+                        <div className="flex min-h-[82px] items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface py-2 pr-2.5 pl-1.5 transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated">
+                          {dragHandle}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedMuscleGroupId(mg.id);
+                              setSelectedMovement(null);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-accent"
+                          >
+                            <MuscleGroupIllustration
+                              muscleName={mg.name}
+                              size="md"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <span className="block truncate text-sm font-semibold text-ink">
+                                {mg.name}
+                              </span>
+                              <span className="mt-0.5 block font-mono text-[11px] text-ink-muted tabular-nums">
+                                {count} {count === 1 ? 'Übung' : 'Übungen'}
+                              </span>
+                            </div>
+                            <ChevronRight
+                              className="h-4 w-4 shrink-0 text-ink-muted"
+                              aria-hidden="true"
+                            />
+                          </button>
                         </div>
-                        <ChevronRight
-                          className="h-4 w-4 shrink-0 text-ink-muted"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    );
+                      ),
+                    };
                   })}
-                </div>
+                />
 
                 {/* Eigene Muskelgruppe hinzufügen (z. B. Adduktoren, Abduktoren, Nacken) */}
                 {showNewMuscleGroupForm ? (
@@ -622,37 +638,48 @@ export function UebungenScreen({
                     </p>
                   </AppCard>
                 ) : (
-                  <ul className="space-y-2">
-                    {movementsInMuscleGroup.map((mv) => (
-                      <li key={mv.name}>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedMovement(mv.name)}
-                          className="flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-between gap-3 rounded-[var(--radius-control)] border border-hairline bg-surface px-4 py-2.5 text-left transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-accent"
-                        >
-                          <div className="min-w-0">
-                            <span className="block truncate text-sm font-semibold text-ink">
-                              {mv.name}
-                            </span>
-                            <span className="block font-mono text-[11px] text-ink-muted tabular-nums">
-                              {mv.count}{' '}
-                              {mv.count === 1 ? 'Variante' : 'Varianten'}
-                            </span>
+                  <DraggableCardBoard
+                    storageKey={`train_thrive_uebungen_movements_${selectedMuscleGroupId ?? 'all'}`}
+                    gapClass="gap-2.5"
+                    items={movementsInMuscleGroup.map(
+                      (mv): DraggableBoardItem => ({
+                        id: `mv-${mv.name}`,
+                        label: mv.name,
+                        render: (dragHandle) => (
+                          <div className="flex min-h-[var(--spacing-touch-lg)] w-full items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface py-2.5 pr-4 pl-2 transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated">
+                            {dragHandle}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedMovement(mv.name)}
+                              className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:outline-2 focus-visible:outline-accent"
+                            >
+                              <div className="min-w-0">
+                                <span className="block truncate text-sm font-semibold text-ink">
+                                  {mv.name}
+                                </span>
+                                <span className="block font-mono text-[11px] text-ink-muted tabular-nums">
+                                  {mv.count}{' '}
+                                  {mv.count === 1 ? 'Variante' : 'Varianten'}
+                                </span>
+                              </div>
+                              <ChevronRight
+                                className="h-4 w-4 shrink-0 text-accent"
+                                aria-hidden="true"
+                              />
+                            </button>
                           </div>
-                          <ChevronRight
-                            className="h-4 w-4 shrink-0 text-accent"
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                        ),
+                      })
+                    )}
+                  />
                 )}
               </div>
             ) : (
               /* TAP 3: Equipment / Variante */
-              <ul className="space-y-2">
-                {variantsForMovement.map((ex) => {
+              <DraggableCardBoard
+                storageKey={`train_thrive_uebungen_variants_${selectedMuscleGroupId ?? 'all'}_${selectedMovement ?? 'all'}`}
+                gapClass="gap-2.5"
+                items={variantsForMovement.map((ex): DraggableBoardItem => {
                   const detailLine = [
                     labelEquipment(ex.equipment),
                     labelLoadType(ex.loadType),
@@ -666,46 +693,51 @@ export function UebungenScreen({
                     .filter(Boolean)
                     .join(' · ');
 
-                  return (
-                    <li key={ex.id}>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedExerciseId(ex.id)}
-                        className="flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-between gap-3 rounded-[var(--radius-control)] border border-hairline bg-surface px-4 py-3 text-left transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-accent"
-                      >
-                        <div className="min-w-0">
-                          <span className="block truncate text-sm font-semibold text-ink">
-                            {ex.resolvedDisplayName}
-                          </span>
-                          <span className="mt-0.5 block truncate text-[11px] text-ink-muted">
-                            {detailLine}
-                            {ex.isArchived ? ' · Archiviert' : ''}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span
-                            className={`font-mono text-xs font-semibold tabular-nums ${
-                              ex.activeSetupCount > 0
-                                ? 'text-headline'
-                                : 'text-ink-muted'
-                            }`}
-                          >
-                            {ex.activeSetupCount > 0
-                              ? `${ex.activeSetupCount} Setup${
-                                  ex.activeSetupCount > 1 ? 's' : ''
-                                }`
-                              : 'Setups'}
-                          </span>
-                          <ChevronRight
-                            className="h-4 w-4 text-ink-muted"
-                            aria-hidden="true"
-                          />
-                        </div>
-                      </button>
-                    </li>
-                  );
+                  return {
+                    id: `ex-${ex.id}`,
+                    label: ex.resolvedDisplayName,
+                    render: (dragHandle) => (
+                      <div className="flex min-h-[var(--spacing-touch-lg)] w-full items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface py-3 pr-4 pl-2 transition-colors hover:border-[var(--color-accent-border)] hover:bg-surface-elevated">
+                        {dragHandle}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedExerciseId(ex.id)}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:outline-2 focus-visible:outline-accent"
+                        >
+                          <div className="min-w-0">
+                            <span className="block truncate text-sm font-semibold text-ink">
+                              {ex.resolvedDisplayName}
+                            </span>
+                            <span className="mt-0.5 block truncate text-[11px] text-ink-muted">
+                              {detailLine}
+                              {ex.isArchived ? ' · Archiviert' : ''}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span
+                              className={`font-mono text-xs font-semibold tabular-nums ${
+                                ex.activeSetupCount > 0
+                                  ? 'text-headline'
+                                  : 'text-ink-muted'
+                              }`}
+                            >
+                              {ex.activeSetupCount > 0
+                                ? `${ex.activeSetupCount} Setup${
+                                    ex.activeSetupCount > 1 ? 's' : ''
+                                  }`
+                                : 'Setups'}
+                            </span>
+                            <ChevronRight
+                              className="h-4 w-4 text-ink-muted"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </button>
+                      </div>
+                    ),
+                  };
                 })}
-              </ul>
+              />
             )}
 
             {/* Optional: Archivierte ein-/ausblenden */}
@@ -754,109 +786,133 @@ export function UebungenScreen({
                 </p>
               </AppCard>
             ) : (
-              machines.map((machine) => {
-                const yearVis = resolveFieldVisibility(
-                  'manufacture_year',
-                  settings.fieldConfig,
-                  machine.fieldOverrides
-                );
-                const overrideCount = Object.keys(machine.fieldOverrides).length;
-                const confirmingDelete = confirmDeleteMachineId === machine.id;
+              <DraggableCardBoard
+                storageKey="train_thrive_uebungen_machines"
+                gapClass="gap-3"
+                items={machines.map((machine): DraggableBoardItem => {
+                  const yearVis = resolveFieldVisibility(
+                    'manufacture_year',
+                    settings.fieldConfig,
+                    machine.fieldOverrides
+                  );
+                  const overrideCount = Object.keys(machine.fieldOverrides).length;
+                  const confirmingDelete = confirmDeleteMachineId === machine.id;
 
-                return (
-                  <AppCard key={machine.id} className="space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h2 className="font-display text-base font-bold text-ink">
-                          {machine.name}
-                        </h2>
-                        <p className="mt-0.5 text-xs text-ink-secondary">
-                          {labelLoadType(machine.loadType)}
-                          {machine.loadType === 'plate_loaded'
-                            ? ` · Eingabe: ${labelPlateEntryMode(
-                                machine.plateEntryMode
-                              )}`
-                            : ''}
-                          {machine.hasAdjustableCam ? ' · Verstellbare Cam' : ''}
-                        </p>
-                      </div>
-                      {overrideCount > 0 && (
-                        <span className="shrink-0 font-mono text-[11px] font-semibold text-accent-secondary tabular-nums">
-                          {overrideCount} Override{overrideCount > 1 ? 's' : ''}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="divide-y divide-[var(--color-divider)] rounded-[var(--radius-control)] border border-hairline bg-oled px-3 py-1">
-                      <OptionalFieldDisplay
-                        label="Hersteller"
-                        value={machine.manufacturer}
-                      />
-                      {yearVis.visible && (
-                        <OptionalFieldDisplay
-                          label="Baujahr"
-                          value={machine.manufactureYear}
-                        />
-                      )}
-                    </div>
-
-                    {machine.notes && (
-                      <p className="text-xs leading-relaxed text-ink-muted">
-                        {machine.notes}
-                      </p>
-                    )}
-
-                    {confirmingDelete ? (
-                      <div className="rounded-[var(--radius-sm)] border border-[var(--color-score-1)] bg-oled p-2.5">
-                        <p className="text-xs text-ink">
-                          Maschine wirklich löschen? Verknüpfte Setups bleiben
-                          erhalten (Maschinen-Verweis wird geleert).
-                        </p>
-                        <div className="mt-2 grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteMachineId(null)}
-                            className="min-h-[var(--spacing-touch)] rounded-[var(--radius-sm)] border border-hairline bg-surface text-xs font-semibold text-ink-secondary"
-                          >
-                            Abbrechen
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteMachine(machine.id)}
-                            className="min-h-[var(--spacing-touch)] rounded-[var(--radius-sm)] bg-[var(--color-score-1)] text-xs font-bold text-oled"
-                          >
-                            Ja, löschen
-                          </button>
+                  return {
+                    id: `machine-${machine.id}`,
+                    label: machine.name,
+                    render: (dragHandle) => (
+                      <AppCard className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-start gap-1.5">
+                            {dragHandle}
+                            <div className="min-w-0">
+                              <h2 className="font-display text-base font-bold text-ink">
+                                {machine.name}
+                              </h2>
+                              <p className="mt-0.5 text-xs text-ink-secondary">
+                                {labelLoadType(machine.loadType)}
+                                {machine.loadType === 'plate_loaded'
+                                  ? ` · Eingabe: ${labelPlateEntryMode(
+                                      machine.plateEntryMode
+                                    )}`
+                                  : ''}
+                                {machine.hasAdjustableCam
+                                  ? ' · Verstellbare Cam'
+                                  : ''}
+                              </p>
+                            </div>
+                          </div>
+                          {overrideCount > 0 && (
+                            <span className="shrink-0 font-mono text-[11px] font-semibold text-accent-secondary tabular-nums">
+                              {overrideCount} Override
+                              {overrideCount > 1 ? 's' : ''}
+                            </span>
+                          )}
                         </div>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setOverlay({ kind: 'machine_form', editing: machine })
-                          }
-                          className="flex min-h-[var(--spacing-touch)] items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink hover:bg-surface-pressed"
-                        >
-                          <Pencil
-                            className="h-3.5 w-3.5 text-accent"
-                            aria-hidden="true"
+
+                        <div className="divide-y divide-[var(--color-divider)] rounded-[var(--radius-control)] border border-hairline bg-oled px-3 py-1">
+                          <OptionalFieldDisplay
+                            label="Hersteller"
+                            value={machine.manufacturer}
                           />
-                          <span>Bearbeiten</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteMachineId(machine.id)}
-                          className="flex min-h-[var(--spacing-touch)] items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-muted hover:text-[var(--color-score-1)]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Löschen</span>
-                        </button>
-                      </div>
-                    )}
-                  </AppCard>
-                );
-              })
+                          {yearVis.visible && (
+                            <OptionalFieldDisplay
+                              label="Baujahr"
+                              value={machine.manufactureYear}
+                            />
+                          )}
+                        </div>
+
+                        {machine.notes && (
+                          <p className="text-xs leading-relaxed text-ink-muted">
+                            {machine.notes}
+                          </p>
+                        )}
+
+                        {confirmingDelete ? (
+                          <div className="rounded-[var(--radius-sm)] border border-[var(--color-score-1)] bg-oled p-2.5">
+                            <p className="text-xs text-ink">
+                              Maschine wirklich löschen? Verknüpfte Setups bleiben
+                              erhalten (Maschinen-Verweis wird geleert).
+                            </p>
+                            <div className="mt-2 grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMachineId(null)}
+                                className="min-h-[var(--spacing-touch)] rounded-[var(--radius-sm)] border border-hairline bg-surface text-xs font-semibold text-ink-secondary"
+                              >
+                                Abbrechen
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleDeleteMachine(machine.id)
+                                }
+                                className="min-h-[var(--spacing-touch)] rounded-[var(--radius-sm)] bg-[var(--color-score-1)] text-xs font-bold text-oled"
+                              >
+                                Ja, löschen
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOverlay({
+                                  kind: 'machine_form',
+                                  editing: machine,
+                                })
+                              }
+                              className="flex min-h-[var(--spacing-touch)] items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink hover:bg-surface-pressed"
+                            >
+                              <Pencil
+                                className="h-3.5 w-3.5 text-accent"
+                                aria-hidden="true"
+                              />
+                              <span>Bearbeiten</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteMachineId(machine.id)
+                              }
+                              className="flex min-h-[var(--spacing-touch)] items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-muted hover:text-[var(--color-score-1)]"
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              <span>Löschen</span>
+                            </button>
+                          </div>
+                        )}
+                      </AppCard>
+                    ),
+                  };
+                })}
+              />
             )}
           </div>
 

@@ -1,6 +1,10 @@
-import { Activity, FileSpreadsheet, PenLine } from 'lucide-react';
+import { Activity, FileSpreadsheet, PenLine, Watch } from 'lucide-react';
 
-export type DataSourceType = 'manual' | 'health_connect' | 'xiaomi_csv';
+export type DataSourceType =
+  | 'manual'
+  | 'health_connect'
+  | 'xiaomi_csv'
+  | 'garmin_export';
 
 interface SourceIconProps {
   source: DataSourceType;
@@ -33,6 +37,12 @@ const SOURCE_META: Record<
     shortLabel: 'CSV',
     colorClass: 'text-source-xiaomi',
     Icon: FileSpreadsheet,
+  },
+  garmin_export: {
+    label: 'Aus Garmin-Export importiert',
+    shortLabel: 'Garmin',
+    colorClass: 'text-[#38BDF8]',
+    Icon: Watch,
   },
 };
 

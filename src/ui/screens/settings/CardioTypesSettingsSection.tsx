@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Activity, Check, RotateCcw } from 'lucide-react';
 import { AppCard } from '../../components/AppCard';
 import {
@@ -13,6 +13,7 @@ import {
 
 interface CardioTypesSettingsSectionProps {
   onDataChanged: () => void;
+  dragHandle?: ReactNode;
 }
 
 /**
@@ -22,6 +23,7 @@ interface CardioTypesSettingsSectionProps {
  */
 export function CardioTypesSettingsSection({
   onDataChanged,
+  dragHandle,
 }: CardioTypesSettingsSectionProps) {
   const [selected, setSelected] = useState<HealthConnectExerciseTypeCode[]>([
     ...DEFAULT_CARDIO_EXERCISE_TYPES,
@@ -71,13 +73,14 @@ export function CardioTypesSettingsSection({
   return (
     <AppCard>
       <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {dragHandle}
           <Activity
-            className="h-4 w-4 text-accent-secondary"
+            className="h-4 w-4 shrink-0 text-accent-secondary"
             strokeWidth={1.9}
             aria-hidden="true"
           />
-          <h2 className="font-display text-base font-bold text-ink">
+          <h2 className="truncate font-display text-base font-bold text-ink">
             Health Connect · Cardio-Typen
           </h2>
         </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -37,6 +37,7 @@ import { shareViaAndroidNativeBridge } from '../../../data/native/androidNativeB
 
 interface ExportSettingsSectionProps {
   onDataChanged?: () => void;
+  dragHandle?: ReactNode;
 }
 
 type PreviewTab = 'daily' | 'weeks' | 'training';
@@ -106,11 +107,12 @@ async function shareOrDownloadFile(params: {
  */
 export function ExportSettingsSection({
   onDataChanged,
+  dragHandle,
 }: ExportSettingsSectionProps) {
   const [settings, setSettings] = useState<ExportSettings | null>(null);
   const [stats, setStats] = useState<ExportStatsSummary | null>(null);
-  const [columnsOpen, setColumnsOpen] = useState(true);
-  const [previewOpen, setPreviewOpen] = useState(true);
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [previewTab, setPreviewTab] = useState<PreviewTab>('weeks');
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
@@ -258,13 +260,14 @@ export function ExportSettingsSection({
       {/* ===== EXPORT & TEILEN (.xlsx + .csv, Täglicher Tracker & Training) ===== */}
       <AppCard>
         <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-start gap-1.5">
+            {dragHandle}
             <FileSpreadsheet
-              className="h-4 w-4 text-accent"
+              className="mt-0.5 h-4 w-4 shrink-0 text-accent"
               strokeWidth={1.9}
               aria-hidden="true"
             />
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-base font-bold text-ink">
                 Export &amp; Teilen (Excel &amp; CSV)
               </h2>
@@ -275,7 +278,7 @@ export function ExportSettingsSection({
               </p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-accent-secondary">
+          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-accent-secondary">
             <Share2 size={12} aria-hidden="true" />
             <span>Offline</span>
           </span>

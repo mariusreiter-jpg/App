@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Activity,
   ArrowUpRight,
@@ -11,7 +11,10 @@ import {
   Scale,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
-import { useIsTabletLandscape } from '../layout/TabletLayoutContext';
+import {
+  DraggableCardBoard,
+  type DraggableBoardItem,
+} from '../components/DraggableCardBoard';
 import {
   BodyVolumeHeatmap,
   MuscleGroupIllustration,
@@ -295,7 +298,6 @@ export function VerlaufScreen({
   onOpenTraining,
   onOpenImportSync,
 }: VerlaufScreenProps) {
-  const isTabletLandscape = useIsTabletLandscape();
   const [rangeId, setRangeId] = useState<TimeRangeOption['id']>('30');
   const [activeMetric, setActiveMetric] =
     useState<BiofeedbackMetricKey>('bodyweight');
@@ -484,16 +486,19 @@ export function VerlaufScreen({
       </div>
 
       {(() => {
-        const biofeedbackCard = (
+        const renderBiofeedbackCard = (dragHandle: ReactNode) => (
       <AppCard>
         <div className="flex items-start justify-between gap-2">
-          <div>
-            <p className="text-xs font-medium text-ink-secondary">
-              {metricMeta.label}
-            </p>
-            <p className="mt-0.5 font-display text-2xl font-semibold text-white tabular-nums">
-              {metricStats ? metricMeta.formatValue(metricStats.latest) : '–'}
-            </p>
+          <div className="flex min-w-0 items-start gap-1.5">
+            {dragHandle}
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-ink-secondary">
+                {metricMeta.label}
+              </p>
+              <p className="mt-0.5 font-display text-2xl font-semibold text-white tabular-nums">
+                {metricStats ? metricMeta.formatValue(metricStats.latest) : '–'}
+              </p>
+            </div>
           </div>
 
           {metricStats && (
@@ -571,14 +576,15 @@ export function VerlaufScreen({
       </AppCard>
         );
 
-        const muscleVolumeCard = (
+        const renderMuscleVolumeCard = (dragHandle: ReactNode) => (
       <AppCard>
         <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            {dragHandle}
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
               <Layers size={17} aria-hidden="true" />
             </span>
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-base font-semibold text-white">
                 Muskelgruppen-Volumen
               </h2>
@@ -762,14 +768,15 @@ export function VerlaufScreen({
       </AppCard>
         );
 
-        const strengthCard = (
+        const renderStrengthCard = (dragHandle: ReactNode) => (
       <AppCard>
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            {dragHandle}
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface-elevated text-white">
               <Dumbbell size={17} aria-hidden="true" />
             </span>
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-base font-semibold text-white">
                 Kraftverlauf
               </h2>
@@ -908,26 +915,34 @@ export function VerlaufScreen({
       </AppCard>
         );
 
-        if (isTabletLandscape) {
-          return (
-            <div className="grid grid-cols-2 items-start gap-3.5">
-              <div className="flex min-w-0 flex-col gap-3.5">
-                {biofeedbackCard}
-                {strengthCard}
-              </div>
-              <div className="flex min-w-0 flex-col gap-3.5">
-                {muscleVolumeCard}
-              </div>
-            </div>
-          );
-        }
+        const boardItems: DraggableBoardItem[] = [
+          {
+            id: 'biofeedback',
+            label: metricMeta.label,
+            render: renderBiofeedbackCard,
+          },
+          {
+            id: 'muscle_volume',
+            label: 'Muskelgruppen-Volumen',
+            render: renderMuscleVolumeCard,
+          },
+          {
+            id: 'strength',
+            label: 'Kraftverlauf',
+            render: renderStrengthCard,
+          },
+        ];
 
         return (
-          <div className="flex flex-col gap-3.5">
-            {biofeedbackCard}
-            {muscleVolumeCard}
-            {strengthCard}
-          </div>
+          <DraggableCardBoard
+            storageKey="train_thrive_verlauf"
+            items={boardItems}
+            defaultLandscapeColumns={{
+              left: ['biofeedback', 'strength'],
+              right: ['muscle_volume'],
+            }}
+            gapClass="gap-3.5"
+          />
         );
       })()}
     </div>

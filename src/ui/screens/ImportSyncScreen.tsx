@@ -12,6 +12,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
+import {
+  DraggableCardBoard,
+  type DraggableBoardItem,
+} from '../components/DraggableCardBoard';
 import { SourceIcon } from '../components/SourceIcon';
 import {
   formatDurationMinutesHhMm,
@@ -36,6 +40,7 @@ import {
   type XiaomiImportPreview,
 } from '../../data/import/xiaomiImportRepository';
 import { HealthConnectSection } from './import/HealthConnectSection';
+import { GarminExportSection } from './import/GarminExportSection';
 
 interface ImportSyncScreenProps {
   onDataChanged: () => void;
@@ -268,7 +273,7 @@ export function ImportSyncScreen({
       <header className="flex items-end justify-between gap-2">
         <div>
           <p className="text-xs font-medium text-ink-muted">
-            Health Connect &amp; Xiaomi-Export
+            Health Connect, Garmin &amp; Xiaomi-Export
           </p>
           <h1 className="mt-0.5 font-display text-[28px] font-semibold leading-tight tracking-tight text-white">
             Import &amp; Sync
@@ -277,33 +282,66 @@ export function ImportSyncScreen({
         <SourceIcon source="health_connect" showLabel />
       </header>
 
-      <div className="flex flex-col gap-3.5 tablet-land:grid tablet-land:grid-cols-2 tablet-land:items-start tablet-land:gap-4">
-        {/* ===== SCHRITT 8 (SPEC 3.7): HEALTH CONNECT SYNC ===== */}
-        <HealthConnectSection
-          onSynced={() => {
-            void loadBatches();
-            onDataChanged();
-          }}
-          onOpenSettings={onOpenSettings}
-        />
-
-        <div className="flex flex-col gap-3.5">
-          {/* ===== DATEIAUSWAHL: XIAOMI .ZIP (AES) ODER ENTPACKTE .CSV ===== */}
-          <AppCard className="p-3">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <h2 className="font-display text-base font-bold text-ink">
-              Xiaomi-Export (HRV, Ruhepuls, Schlaf &amp; Schritte)
-            </h2>
-            <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-              Am besten direkt die <strong className="text-ink">.zip</strong>{' '}
-              aus dem Mi-Fitness-Export wählen (liest automatisch Detail-Daten
-              für HRV/Schlaf &amp; offizielle Tagessummen für 100 % exakte
-              Schritte) – oder beide entpackten CSVs gemeinsam auswählen.
-              Manuelle Werte bleiben geschützt.
-            </p>
-          </div>
-        </div>
+      <DraggableCardBoard
+        storageKey="train_thrive_import_sync"
+        gapClass="gap-3.5"
+        defaultLandscapeColumns={{
+          left: ['health_connect', 'import_history'],
+          right: ['garmin_export', 'xiaomi_export'],
+        }}
+        items={
+          [
+            {
+              id: 'health_connect',
+              label: 'Health Connect',
+              render: (dragHandle) => (
+                <HealthConnectSection
+                  dragHandle={dragHandle}
+                  onSynced={() => {
+                    void loadBatches();
+                    onDataChanged();
+                  }}
+                  onOpenSettings={onOpenSettings}
+                />
+              ),
+            },
+            {
+              id: 'garmin_export',
+              label: 'Garmin-Export',
+              render: (dragHandle) => (
+                <GarminExportSection
+                  dragHandle={dragHandle}
+                  onImported={() => {
+                    void loadBatches();
+                    onDataChanged();
+                  }}
+                />
+              ),
+            },
+            {
+              id: 'xiaomi_export',
+              label: 'Xiaomi-Export',
+              render: (dragHandle) => (
+                <div className="flex flex-col gap-3">
+                  {/* ===== DATEIAUSWAHL: XIAOMI .ZIP (AES) ODER ENTPACKTE .CSV ===== */}
+                  <AppCard className="p-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-start gap-1.5">
+                        {dragHandle}
+                        <div className="min-w-0">
+                          <h2 className="font-display text-base font-bold text-ink">
+                            Xiaomi-Export (HRV, Ruhepuls, Schlaf &amp; Schritte)
+                          </h2>
+                          <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+                            Am besten direkt die <strong className="text-ink">.zip</strong>{' '}
+                            aus dem Mi-Fitness-Export wählen (liest automatisch Detail-Daten
+                            für HRV/Schlaf &amp; offizielle Tagessummen für 100 % exakte
+                            Schritte) – oder beide entpackten CSVs gemeinsam auswählen.
+                            Manuelle Werte bleiben geschützt.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
 
         <input
           ref={fileInputRef}
@@ -636,21 +674,27 @@ export function ImportSyncScreen({
           </div>
         </AppCard>
       )}
-
-      {/* ===== IMPORT-PROTOKOLL (import_batches aus SQLite) ===== */}
+                </div>
+              ),
+            },
+            {
+              id: 'import_history',
+              label: 'Import-Protokoll',
+              render: (dragHandle) => (
       <AppCard className="p-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {dragHandle}
             <History
               size={15}
-              className="text-accent-secondary"
+              className="shrink-0 text-accent-secondary"
               aria-hidden="true"
             />
-            <h2 className="font-display text-base font-bold text-ink">
+            <h2 className="truncate font-display text-base font-bold text-ink">
               Import-Protokoll
             </h2>
           </div>
-          <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+          <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
             {batches.length} Läufe
           </span>
         </div>
@@ -687,8 +731,11 @@ export function ImportSyncScreen({
           </ul>
         )}
       </AppCard>
-        </div>
-      </div>
+              ),
+            },
+          ] satisfies DraggableBoardItem[]
+        }
+      />
     </div>
   );
 }

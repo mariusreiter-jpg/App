@@ -141,7 +141,12 @@ export interface ParsedFieldSourcesPayload {
   hcExerciseSessions: HcExerciseSessionItem[];
 }
 
-const VALID_SOURCES = new Set<string>(['manual', 'health_connect', 'xiaomi_csv']);
+const VALID_SOURCES = new Set<string>([
+  'manual',
+  'health_connect',
+  'xiaomi_csv',
+  'garmin_export',
+]);
 
 export function parseFieldSourcesJson(
   raw: string | null | undefined
@@ -170,7 +175,9 @@ export function parseFieldSourcesJson(
           ) {
             const e = entry as Record<string, unknown>;
             if (
-              (e.source === 'health_connect' || e.source === 'xiaomi_csv') &&
+              (e.source === 'health_connect' ||
+                e.source === 'xiaomi_csv' ||
+                e.source === 'garmin_export') &&
               (typeof e.value === 'number' || typeof e.value === 'string')
             ) {
               autoCache[autoKey as AutoCapableDailyFieldKey] = {
@@ -245,7 +252,8 @@ export function serializeFieldSourcesJson(
 /**
  * Quellen-Vorrang:
  * - Manuelle Werte werden NIE von Sync oder Import überschrieben.
- * - Xiaomi-CSV (exakte Rohdaten aus wöchentlichem Export) hat Vorrang vor Health Connect.
+ * - Direkte Datei-Exporte (Xiaomi-CSV & Garmin-Export) haben Vorrang vor Health Connect.
+ * - Ein Garmin-Export überschreibt keine vorhandenen Xiaomi-CSV-Werte.
  */
 export function canAutomaticSourceOverwrite(
   currentSource: DataSourceType | undefined,
@@ -254,7 +262,13 @@ export function canAutomaticSourceOverwrite(
   if (currentSource === 'manual') {
     return false;
   }
-  if (currentSource === 'xiaomi_csv' && incomingSource === 'health_connect') {
+  if (
+    (currentSource === 'xiaomi_csv' || currentSource === 'garmin_export') &&
+    incomingSource === 'health_connect'
+  ) {
+    return false;
+  }
+  if (currentSource === 'xiaomi_csv' && incomingSource === 'garmin_export') {
     return false;
   }
   return true;

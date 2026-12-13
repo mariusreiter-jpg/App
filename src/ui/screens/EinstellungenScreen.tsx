@@ -9,6 +9,10 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
+import {
+  DraggableCardBoard,
+  type DraggableBoardItem,
+} from '../components/DraggableCardBoard';
 import { TABLE_GROUPS } from '../../data/db/schema';
 import type { DatabaseDiagnostics } from '../../data/db/sqliteDatabase';
 import {
@@ -141,32 +145,64 @@ export function EinstellungenScreen({
         {/* ===== Offline-PWA Installation (blendet sich im Standalone-Modus automatisch aus) ===== */}
         <PWAInstallButton variant="card" />
 
-        {/* ===== Schritt 9 (SPEC 3.11): Lokales SQLite-Backup (Export & validiertes Einspielen) ===== */}
-        <BackupSettingsSection
-          diagnostics={diagnostics}
-          onAppRestart={onAppRestart}
-        />
-
-        {/* ===== Schritt 8 (SPEC 3.7): Health-Connect-Cardio-Trainingstypen ===== */}
-        <CardioTypesSettingsSection onDataChanged={onRefresh} />
-
-        {/* ===== Schritt 6 (SPEC 3.10): Export (.xlsx/.csv) & Drag-&-Drop-Spalten ===== */}
-        <ExportSettingsSection onDataChanged={onRefresh} />
-
-        {/* ===== Trainings-Modus: 1-Klick-Umschalter Einfach vs. Fortgeschritten ===== */}
+        <DraggableCardBoard
+          storageKey="train_thrive_einstellungen"
+          gapClass="gap-3"
+          defaultLandscapeColumns={{
+            left: ['backup', 'export', 'effort_metric', 'db_debug'],
+            right: ['cardio_types', 'training_mode', 'visible_fields'],
+          }}
+          items={
+            [
+              {
+                id: 'backup',
+                label: 'Backup (SQLite lokal)',
+                render: (dragHandle) => (
+                  <BackupSettingsSection
+                    dragHandle={dragHandle}
+                    diagnostics={diagnostics}
+                    onAppRestart={onAppRestart}
+                  />
+                ),
+              },
+              {
+                id: 'cardio_types',
+                label: 'Health Connect · Cardio-Typen',
+                render: (dragHandle) => (
+                  <CardioTypesSettingsSection
+                    dragHandle={dragHandle}
+                    onDataChanged={onRefresh}
+                  />
+                ),
+              },
+              {
+                id: 'export',
+                label: 'Export & Teilen (Excel & CSV)',
+                render: (dragHandle) => (
+                  <ExportSettingsSection
+                    dragHandle={dragHandle}
+                    onDataChanged={onRefresh}
+                  />
+                ),
+              },
+              {
+                id: 'training_mode',
+                label: 'Trainings-Modus',
+                render: (dragHandle) => (
         <AppCard>
-          <div className="flex items-baseline justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {dragHandle}
               <SlidersHorizontal
-                className="h-4 w-4 text-accent"
+                className="h-4 w-4 shrink-0 text-accent"
                 strokeWidth={1.9}
                 aria-hidden="true"
               />
-              <h2 className="font-display text-base font-bold text-ink">
+              <h2 className="truncate font-display text-base font-bold text-ink">
                 Trainings-Modus
               </h2>
             </div>
-            <span className="font-mono text-[11px] font-semibold text-accent-secondary">
+            <span className="shrink-0 font-mono text-[11px] font-semibold text-accent-secondary">
               {isSimplePreset
                 ? 'Einfach'
                 : isAdvancedPreset
@@ -226,22 +262,27 @@ export function EinstellungenScreen({
             </button>
           </div>
         </AppCard>
-
-        {/* ===== SPEC 3.1: Globale Standard-Metrik (RIR / RPE) ===== */}
+                ),
+              },
+              {
+                id: 'effort_metric',
+                label: 'Standard-Metrik (RIR / RPE)',
+                render: (dragHandle) => (
         <AppCard className={!settings.fieldConfig.effort_input ? 'opacity-65' : ''}>
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {dragHandle}
               <Gauge
-                className="h-4 w-4 text-accent"
+                className="h-4 w-4 shrink-0 text-accent"
                 strokeWidth={1.9}
                 aria-hidden="true"
               />
-              <h2 className="font-display text-base font-bold text-ink">
+              <h2 className="truncate font-display text-base font-bold text-ink">
                 Standard-Metrik (RIR / RPE)
               </h2>
             </div>
             {!settings.fieldConfig.effort_input && (
-              <span className="font-mono text-[11px] text-ink-muted">
+              <span className="shrink-0 font-mono text-[11px] text-ink-muted">
                 Ausgeblendet
               </span>
             )}
@@ -284,21 +325,26 @@ export function EinstellungenScreen({
             })}
           </div>
         </AppCard>
-
-        {/* ===== SPEC 3.1: Globale Feld-Sichtbarkeit ===== */}
+                ),
+              },
+              {
+                id: 'visible_fields',
+                label: 'Sichtbare Felder (Global)',
+                render: (dragHandle) => (
         <AppCard>
-          <div className="flex items-baseline justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {dragHandle}
               <SlidersHorizontal
-                className="h-4 w-4 text-accent"
+                className="h-4 w-4 shrink-0 text-accent"
                 strokeWidth={1.9}
                 aria-hidden="true"
               />
-              <h2 className="font-display text-base font-bold text-ink">
+              <h2 className="truncate font-display text-base font-bold text-ink">
                 Sichtbare Felder (Global)
               </h2>
             </div>
-            <span className="font-mono text-xs text-ink-muted tabular-nums">
+            <span className="shrink-0 font-mono text-xs text-ink-muted tabular-nums">
               {activeFieldsCount}/{CONFIGURABLE_FIELDS.length} aktiv
             </span>
           </div>
@@ -348,37 +394,44 @@ export function EinstellungenScreen({
             })}
           </ul>
         </AppCard>
-
-        {/* ===== Schritt 2 (freigegeben): Datenbank-Debug ===== */}
+                ),
+              },
+              {
+                id: 'db_debug',
+                label: 'Datenbank-Debug (SQLite lokal)',
+                render: (dragHandle) => (
         <AppCard>
-          <button
-            type="button"
-            onClick={() => setDebugOpen((prev) => !prev)}
-            className="flex min-h-[var(--spacing-touch)] w-full items-center justify-between gap-2 text-left focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <div className="flex items-center gap-2">
-              <Database
-                className="h-4 w-4 text-accent-secondary"
-                strokeWidth={1.9}
-                aria-hidden="true"
-              />
-              <div>
-                <span className="block font-display text-base font-bold text-ink">
-                  Datenbank-Debug (SQLite lokal)
-                </span>
-                <span className="block font-mono text-[11px] text-ink-muted tabular-nums">
-                  {diagnostics
-                    ? `v${diagnostics.schemaVersion} · ${diagnostics.tableCounts.length} Tabellen · ${diagnostics.totalRows} Einträge`
-                    : 'Lädt …'}
-                </span>
+          <div className="flex items-center gap-1.5">
+            {dragHandle}
+            <button
+              type="button"
+              onClick={() => setDebugOpen((prev) => !prev)}
+              className="flex min-h-[var(--spacing-touch)] min-w-0 flex-1 items-center justify-between gap-2 text-left focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Database
+                  className="h-4 w-4 shrink-0 text-accent-secondary"
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <span className="block truncate font-display text-base font-bold text-ink">
+                    Datenbank-Debug (SQLite lokal)
+                  </span>
+                  <span className="block truncate font-mono text-[11px] text-ink-muted tabular-nums">
+                    {diagnostics
+                      ? `v${diagnostics.schemaVersion} · ${diagnostics.tableCounts.length} Tabellen · ${diagnostics.totalRows} Einträge`
+                      : 'Lädt …'}
+                  </span>
+                </div>
               </div>
-            </div>
-            {debugOpen ? (
-              <ChevronUp className="h-4 w-4 shrink-0 text-accent" />
-            ) : (
-              <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" />
-            )}
-          </button>
+              {debugOpen ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-accent" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" />
+              )}
+            </button>
+          </div>
 
           {debugOpen && (
             <div className="mt-3 space-y-4 border-t border-[var(--color-divider)] pt-3">
@@ -542,6 +595,11 @@ export function EinstellungenScreen({
             </div>
           )}
         </AppCard>
+                ),
+              },
+            ] satisfies DraggableBoardItem[]
+          }
+        />
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -46,6 +46,7 @@ import {
 interface HealthConnectSectionProps {
   onSynced: () => void;
   onOpenSettings: () => void;
+  dragHandle?: ReactNode;
 }
 
 type BrowserPreviewStateOverride =
@@ -204,10 +205,11 @@ function formatMinutesDe(minutes: number): string {
 }
 
 function formatSourceLabelDe(
-  source: 'manual' | 'health_connect' | 'xiaomi_csv' | null
+  source: 'manual' | 'health_connect' | 'xiaomi_csv' | 'garmin_export' | null
 ): string {
   if (source === 'manual') return 'Manuell (geschützt)';
   if (source === 'xiaomi_csv') return 'Xiaomi CSV (hat Vorrang)';
+  if (source === 'garmin_export') return 'Garmin-Export (hat Vorrang)';
   if (source === 'health_connect') return 'Health Connect';
   return 'Keine Quelle';
 }
@@ -220,6 +222,7 @@ function formatSourceLabelDe(
 export function HealthConnectSection({
   onSynced,
   onOpenSettings,
+  dragHandle,
 }: HealthConnectSectionProps) {
   const [snapshot, setSnapshot] = useState<HealthConnectStatusSnapshot | null>(
     null
@@ -526,13 +529,14 @@ export function HealthConnectSection({
   return (
     <AppCard className="p-3">
       <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-start gap-1.5">
+          {dragHandle}
           <HeartPulse
             size={17}
-            className="shrink-0 text-accent-secondary"
+            className="mt-0.5 shrink-0 text-accent-secondary"
             aria-hidden="true"
           />
-          <div>
+          <div className="min-w-0">
             <h2 className="font-display text-base font-bold text-ink">
               Health Connect · Tracker, Waage &amp; Ernährung
             </h2>
