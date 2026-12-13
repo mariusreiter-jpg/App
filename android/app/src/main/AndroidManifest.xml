@@ -8,16 +8,21 @@
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
     <uses-permission android:name="android.permission.health.READ_NUTRITION" />
+    <uses-permission android:name="android.permission.health.READ_WEIGHT" />
     <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE_VARIABILITY" />
 
-    <!-- Sichtbarkeit für Health Connect SDK-Check & Schnellstart gängiger Fitness-/Kalorien-Apps -->
+    <!-- Sichtbarkeit für Health Connect SDK-Check & Schnellstart gängiger Fitness-/Waagen-/Kalorien-Apps -->
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="com.xiaomi.wearable" />
         <package android:name="com.mi.health" />
         <package android:name="com.garmin.android.apps.connectmobile" />
         <package android:name="nl.appyhapps.healthsync" />
+        <package android:name="com.withings.wiscale2" />
+        <package android:name="com.health.openscale" />
+        <package android:name="com.qingniu.renpho" />
+        <package android:name="com.beurer.healthmanagerpro" />
         <package android:name="com.sec.android.app.shealth" />
         <package android:name="com.google.android.apps.fitness" />
         <package android:name="fi.polar.polarflow" />

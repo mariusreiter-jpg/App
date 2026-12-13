@@ -38,6 +38,7 @@ export interface HealthConnectSyncResult {
   stepsDaysCount: number;
   sleepDaysCount: number;
   nutritionDaysCount: number;
+  weightDaysCount: number;
   fieldsApplied: number;
   protectedManualFields: number;
   exerciseSessionsStored: number;
@@ -456,6 +457,7 @@ export function syncHealthConnectPayloadSync(
   let stepsDaysCount = 0;
   let sleepDaysCount = 0;
   let nutritionDaysCount = 0;
+  let weightDaysCount = 0;
   let fieldsApplied = 0;
   let protectedManualFields = 0;
   let exerciseSessionsStored = 0;
@@ -519,6 +521,13 @@ export function syncHealthConnectPayloadSync(
 
     for (const day of aggregated.days) {
       const patch: AutomaticDailyFieldsPatch = {};
+      if (day.bodyweightKg !== null) {
+        patch.bodyweight_kg = day.bodyweightKg;
+        weightDaysCount += 1;
+      }
+      if (day.weighInTime !== null) {
+        patch.weigh_in_time = day.weighInTime;
+      }
       if (day.steps !== null) {
         patch.steps = day.steps;
         stepsDaysCount += 1;
@@ -575,6 +584,9 @@ export function syncHealthConnectPayloadSync(
     if (nutritionDaysCount > 0) {
       summaryParts.push(`Ernährung: ${nutritionDaysCount}`);
     }
+    if (weightDaysCount > 0) {
+      summaryParts.push(`Gewicht: ${weightDaysCount}`);
+    }
     summaryParts.push(`${exerciseSessionsStored} Trainings`);
     if (protectedManualFields > 0) {
       summaryParts.push(`${protectedManualFields} manuelle Felder geschützt`);
@@ -587,6 +599,7 @@ export function syncHealthConnectPayloadSync(
       stepsDaysCount,
       sleepDaysCount,
       nutritionDaysCount,
+      weightDaysCount,
       fieldsApplied,
       protectedManualFields,
       exerciseSessionsStored,
@@ -620,6 +633,7 @@ export function syncHealthConnectPayloadSync(
       stepsDaysCount,
       sleepDaysCount,
       nutritionDaysCount,
+      weightDaysCount,
       fieldsApplied,
       protectedManualFields,
       exerciseSessionsStored,
@@ -969,6 +983,18 @@ export function buildBrowserPreviewHcTestPayload(
         proteinG: 196,
         carbsG: 248,
         fatG: 58,
+      },
+    ],
+    weightRecords: [
+      {
+        timeIso: `${yesterdayIso}T06:50:00+01:00`,
+        weightKg: 88.6,
+        sourceApp: 'com.withings.wiscale2',
+      },
+      {
+        timeIso: `${todayIso}T06:58:00+01:00`,
+        weightKg: 88.3,
+        sourceApp: 'com.withings.wiscale2',
       },
     ],
     restingHeartRates: [

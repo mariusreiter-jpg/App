@@ -486,7 +486,7 @@ export function HeuteScreen({
 
       {/* ===== FEST OBEN ANGEPINNTE TAGESBILANZ: GEWICHT + GEGESSENE KALORIEN & MAKROS ===== */}
       <div className="sticky top-0 z-20 bg-black/82 px-[var(--spacing-screen-x)] pt-1.5 pb-2.5 backdrop-blur-md">
-        <div className="rounded-[20px] bg-white/[0.06] p-3.5 ring-1 ring-white/[0.09]">
+        <div className="rounded-[20px] bg-white/[0.06] p-3.5 ring-1 ring-white/[0.09] tablet-land:grid tablet-land:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] tablet-land:items-center tablet-land:gap-4 tablet-land:py-2.5">
           {/* Zeile 1: Körpergewicht & Gegessene Kalorien */}
           <div className="grid grid-cols-2 gap-3">
             <div className="min-w-0">
@@ -565,7 +565,7 @@ export function HeuteScreen({
                 ? 'Makro-Bezeichnungen auf Englisch wechseln (Proteins, Carbs, Fats)'
                 : 'Makro-Bezeichnungen auf Deutsch wechseln (Eiweiß, Kohlenhydrate, Fett)'
             }
-            className="mt-3 block w-full rounded-[12px] border-t border-white/10 pt-2.5 text-left transition-opacity active:opacity-80"
+            className="mt-3 block w-full rounded-[12px] border-t border-white/10 pt-2.5 text-left transition-opacity active:opacity-80 tablet-land:mt-0 tablet-land:rounded-none tablet-land:border-t-0 tablet-land:border-l tablet-land:pt-0 tablet-land:pl-4"
           >
             <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)] gap-1.5">
               <div className="min-w-0">

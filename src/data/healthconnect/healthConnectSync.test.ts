@@ -429,7 +429,56 @@ async function runTests() {
   assert.equal(inspected[1].storedSteps, 17457);
   assert.equal(inspected[1].storedStepsSource, 'xiaomi_csv');
 
-  // 11. Fremdschlüssel-Integrität prüfen
+  // 11. Körpergewicht aus Health Connect (Withings-Waage): Morgengewicht gewinnt vor Abendmessung, manuell geschützt
+  const withingsPayload: RawHealthConnectPayload = {
+    syncedAtIso: '2026-12-08T08:00:00+01:00',
+    timeZone: 'Europe/Berlin',
+    steps: [],
+    sleepSessions: [],
+    exerciseSessions: [],
+    weightRecords: [
+      // Morgendliche Doppelmessung innerhalb 30 Min -> stabilere 2. Messung (88,3 kg um 06:54) gewinnt
+      {
+        timeIso: '2026-12-08T06:50:00+01:00',
+        weightKg: 88.5,
+        sourceApp: 'com.withings.wiscale2',
+      },
+      {
+        timeIso: '2026-12-08T06:54:00+01:00',
+        weightKg: 88.34,
+        sourceApp: 'com.withings.wiscale2',
+      },
+      // Abendmessung -> darf Morgengewicht nicht verdrängen
+      {
+        timeIso: '2026-12-08T21:10:00+01:00',
+        weightKg: 90.1,
+        sourceApp: 'com.withings.wiscale2',
+      },
+      // Unplausibler Wert -> verwerfen
+      {
+        timeIso: '2026-12-08T07:00:00+01:00',
+        weightKg: 5,
+        sourceApp: 'com.withings.wiscale2',
+      },
+    ],
+  };
+  const wtSync = syncHealthConnectPayloadSync(db, withingsPayload, 'Withings Test');
+  assert.equal(wtSync.weightDaysCount, 1);
+  assert.equal(wtSync.recordsRejected, 1);
+  const wtLog = readDailyLogSync(db, '2026-12-08');
+  assert.equal(wtLog.bodyweightKg, 88.3);
+  assert.equal(wtLog.weighInTime, '06:54');
+  assert.equal(wtLog.fieldSources.bodyweight_kg, 'health_connect');
+
+  // Manuelles Gewicht wird nicht überschrieben, Reset stellt Withings-Gewicht wieder her
+  saveManualDailyPatchSync(db, '2026-12-08', { bodyweightKg: 87.9 }, '07:10');
+  syncHealthConnectPayloadSync(db, withingsPayload, 'Withings Test 2');
+  assert.equal(readDailyLogSync(db, '2026-12-08').bodyweightKg, 87.9);
+  const wtReset = resetFieldToAutomaticSync(db, '2026-12-08', 'bodyweight_kg');
+  assert.equal(wtReset.bodyweightKg, 88.3);
+  assert.equal(wtReset.fieldSources.bodyweight_kg, 'health_connect');
+
+  // 12. Fremdschlüssel-Integrität prüfen
   const fkCheck = db.exec('PRAGMA foreign_key_check;');
   assert.equal(fkCheck.length, 0, 'Keine Fremdschlüssel-Verletzungen');
 

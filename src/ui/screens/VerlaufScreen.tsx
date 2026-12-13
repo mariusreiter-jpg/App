@@ -11,6 +11,7 @@ import {
   Scale,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
+import { useIsTabletLandscape } from '../layout/TabletLayoutContext';
 import {
   BodyVolumeHeatmap,
   MuscleGroupIllustration,
@@ -294,6 +295,7 @@ export function VerlaufScreen({
   onOpenTraining,
   onOpenImportSync,
 }: VerlaufScreenProps) {
+  const isTabletLandscape = useIsTabletLandscape();
   const [rangeId, setRangeId] = useState<TimeRangeOption['id']>('30');
   const [activeMetric, setActiveMetric] =
     useState<BiofeedbackMetricKey>('bodyweight');
@@ -481,7 +483,8 @@ export function VerlaufScreen({
         })}
       </div>
 
-      {/* ===== KARTE 1: BIOFEEDBACK & BIOMETRIE ===== */}
+      {(() => {
+        const biofeedbackCard = (
       <AppCard>
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -566,8 +569,9 @@ export function VerlaufScreen({
           </div>
         )}
       </AppCard>
+        );
 
-      {/* ===== KARTE 2: MUSKELGRUPPEN-VOLUMEN (HEATMAP + VERTEILUNG) ===== */}
+        const muscleVolumeCard = (
       <AppCard>
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -756,8 +760,9 @@ export function VerlaufScreen({
           </div>
         )}
       </AppCard>
+        );
 
-      {/* ===== KARTE 3: KRAFTVERLAUF PRO ÜBUNG / SETUP ===== */}
+        const strengthCard = (
       <AppCard>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -901,6 +906,30 @@ export function VerlaufScreen({
           </>
         )}
       </AppCard>
+        );
+
+        if (isTabletLandscape) {
+          return (
+            <div className="grid grid-cols-2 items-start gap-3.5">
+              <div className="flex min-w-0 flex-col gap-3.5">
+                {biofeedbackCard}
+                {strengthCard}
+              </div>
+              <div className="flex min-w-0 flex-col gap-3.5">
+                {muscleVolumeCard}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="flex flex-col gap-3.5">
+            {biofeedbackCard}
+            {muscleVolumeCard}
+            {strengthCard}
+          </div>
+        );
+      })()}
     </div>
   );
 }

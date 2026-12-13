@@ -12,6 +12,7 @@ import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.AggregateRequest
@@ -43,6 +44,7 @@ class HealthConnectWebBridge(
         val PERM_SLEEP = HealthPermission.getReadPermission(SleepSessionRecord::class)
         val PERM_EXERCISE = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
         val PERM_NUTRITION = HealthPermission.getReadPermission(NutritionRecord::class)
+        val PERM_WEIGHT = HealthPermission.getReadPermission(WeightRecord::class)
         val PERM_RHR = HealthPermission.getReadPermission(RestingHeartRateRecord::class)
         val PERM_HRV = HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class)
 
@@ -51,6 +53,7 @@ class HealthConnectWebBridge(
             PERM_SLEEP,
             PERM_EXERCISE,
             PERM_NUTRITION,
+            PERM_WEIGHT,
             PERM_RHR,
             PERM_HRV,
         )
@@ -60,6 +63,7 @@ class HealthConnectWebBridge(
             PERM_SLEEP to "READ_SLEEP",
             PERM_EXERCISE to "READ_EXERCISE",
             PERM_NUTRITION to "READ_NUTRITION",
+            PERM_WEIGHT to "READ_WEIGHT",
             PERM_RHR to "READ_RESTING_HEART_RATE",
             PERM_HRV to "READ_HEART_RATE_VARIABILITY",
         )
@@ -191,6 +195,10 @@ class HealthConnectWebBridge(
             "fi.polar.polarflow" -> "Polar Flow"
             "com.fitbit.FitbitMobile" -> "Fitbit"
             "nl.appyhapps.healthsync" -> "Health Sync"
+            "com.withings.wiscale2" -> "Withings"
+            "com.health.openscale" -> "openScale"
+            "com.qingniu.renpho" -> "Renpho"
+            "com.beurer.healthmanagerpro" -> "Beurer"
             "com.fddb", "de.fddb.extender", "info.fddb.fddbmobile" -> "FDDB"
             else -> null
         }
@@ -683,6 +691,25 @@ class HealthConnectWebBridge(
                     }
                 }
 
+                val weightArray = JSONArray()
+                if (granted.contains(PERM_WEIGHT)) {
+                    runCatching {
+                        val records = readAllRecords(client, WeightRecord::class, range)
+                        for (r in records) {
+                            val kg = r.weight.inKilograms
+                            if (kg > 0.0) {
+                                weightArray.put(
+                                    JSONObject().apply {
+                                        put("timeIso", r.time.toString())
+                                        put("weightKg", kg)
+                                        put("sourceApp", r.metadata.dataOrigin.packageName)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 JSONObject().apply {
                     put("syncedAtIso", now.toString())
                     put("timeZone", zone.id)
@@ -690,6 +717,7 @@ class HealthConnectWebBridge(
                     put("sleepSessions", sleepArray)
                     put("exerciseSessions", exerciseArray)
                     put("nutritionRecords", nutritionArray)
+                    put("weightRecords", weightArray)
                     put("restingHeartRates", rhrArray)
                     put("hrvRecords", hrvArray)
                 }.toString()

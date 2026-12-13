@@ -7,6 +7,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
+import { useIsTabletLandscape } from '../../layout/TabletLayoutContext';
 import {
   ArrowRight,
   ChevronDown,
@@ -81,6 +83,91 @@ const SECTION_LABELS: Record<DailySectionId, string> = {
 
 const SECTION_ORDER_STORAGE_KEY = 'eisen_daily_section_order_v1';
 const SECTION_COLLAPSED_STORAGE_KEY = 'train_thrive_daily_collapsed_v1';
+const LANDSCAPE_COLUMNS_STORAGE_KEY = 'train_thrive_daily_landscape_cols_v1';
+
+type ColumnKey = 'left' | 'right';
+
+interface LandscapeColumns {
+  left: DailySectionId[];
+  right: DailySectionId[];
+}
+
+const DEFAULT_LANDSCAPE_COLUMNS: LandscapeColumns = {
+  left: ['weight', 'activity', 'biofeedback', 'training'],
+  right: ['nutrition', 'sleep', 'biometry'],
+};
+
+interface ActiveDragState {
+  id: DailySectionId;
+  width: number;
+  height: number;
+  grabOffsetX: number;
+  grabOffsetY: number;
+  x: number;
+  y: number;
+}
+
+function readStoredLandscapeColumns(): LandscapeColumns {
+  try {
+    const raw = localStorage.getItem(LANDSCAPE_COLUMNS_STORAGE_KEY);
+    if (!raw) {
+      return {
+        left: [...DEFAULT_LANDSCAPE_COLUMNS.left],
+        right: [...DEFAULT_LANDSCAPE_COLUMNS.right],
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<LandscapeColumns> | null;
+    if (!parsed || !Array.isArray(parsed.left) || !Array.isArray(parsed.right)) {
+      return {
+        left: [...DEFAULT_LANDSCAPE_COLUMNS.left],
+        right: [...DEFAULT_LANDSCAPE_COLUMNS.right],
+      };
+    }
+    const validSet = new Set<DailySectionId>(DEFAULT_SECTION_ORDER);
+    const seen = new Set<DailySectionId>();
+    const left: DailySectionId[] = [];
+    const right: DailySectionId[] = [];
+
+    for (const item of parsed.left) {
+      if (typeof item === 'string' && validSet.has(item as DailySectionId)) {
+        const id = item as DailySectionId;
+        if (!seen.has(id)) {
+          seen.add(id);
+          left.push(id);
+        }
+      }
+    }
+    for (const item of parsed.right) {
+      if (typeof item === 'string' && validSet.has(item as DailySectionId)) {
+        const id = item as DailySectionId;
+        if (!seen.has(id)) {
+          seen.add(id);
+          right.push(id);
+        }
+      }
+    }
+    for (const defId of DEFAULT_SECTION_ORDER) {
+      if (!seen.has(defId)) {
+        if (left.length <= right.length) left.push(defId);
+        else right.push(defId);
+      }
+    }
+    return { left, right };
+  } catch {
+    return {
+      left: [...DEFAULT_LANDSCAPE_COLUMNS.left],
+      right: [...DEFAULT_LANDSCAPE_COLUMNS.right],
+    };
+  }
+}
+
+function saveLandscapeColumns(cols: LandscapeColumns): void {
+  try {
+    localStorage.setItem(LANDSCAPE_COLUMNS_STORAGE_KEY, JSON.stringify(cols));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readStoredCollapsedSections(): Set<DailySectionId> {
   try {
@@ -173,8 +260,13 @@ export function DailyTrackerView({
   onSavePatch,
   onResetToAuto,
 }: DailyTrackerViewProps) {
+  const isTabletLandscape = useIsTabletLandscape();
+
   const [sectionOrder, setSectionOrder] = useState<DailySectionId[]>(() =>
     readStoredSectionOrder()
+  );
+  const [landscapeColumns, setLandscapeColumns] = useState<LandscapeColumns>(
+    () => readStoredLandscapeColumns()
   );
   const [collapsedSections, setCollapsedSections] = useState<
     Set<DailySectionId>
@@ -190,17 +282,15 @@ export function DailyTrackerView({
     });
   }, []);
 
-  // Direktes Live-Finger-Tracking an jeder Sektions-Karte (ohne extra Reihenfolge-Modus)
-  const [draggingSection, setDraggingSection] = useState<DailySectionId | null>(
-    null
-  );
-  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
-  const draggingSectionRef = useRef<DailySectionId | null>(null);
-  const lastDroppedRef = useRef<DailySectionId | null>(null);
-  const grabOffsetYRef = useRef<number>(24);
-  const pointerYRef = useRef<number>(0);
+  // Vollformat-Drag-&-Drop: Karten behalten ihre echte Größe und verschieben sich beim Überqueren des Mittelpunkts
+  const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
+  const activeDragRef = useRef<ActiveDragState | null>(null);
+  const floatingCardRef = useRef<HTMLDivElement | null>(null);
   const reorderListRef = useRef<HTMLDivElement | null>(null);
+  const leftColRef = useRef<HTMLDivElement | null>(null);
+  const rightColRef = useRef<HTMLDivElement | null>(null);
   const reorderRowRefs = useRef<Map<DailySectionId, HTMLDivElement>>(new Map());
+  const flipBeforeRectsRef = useRef<Map<DailySectionId, DOMRect> | null>(null);
 
   // Lokale Entwurfs-Strings für saubere deutsche Komma- & Texteingabe (onBlur / Enter speichern)
   const [weightInput, setWeightInput] = useState('');
@@ -264,22 +354,14 @@ export function DailyTrackerView({
     );
   }, [log]);
 
-  const syncSectionDragOffset = useCallback(
-    (id: DailySectionId, pointerY: number) => {
-      const listEl = reorderListRef.current;
-      const rowEl = reorderRowRefs.current.get(id);
-      if (!listEl || !rowEl) return;
-      const listTop = listEl.getBoundingClientRect().top;
-      const naturalTop = listTop + rowEl.offsetTop;
-      const rawOffset = pointerY - grabOffsetYRef.current - naturalTop;
-      const minOffset = -rowEl.offsetTop - 28;
-      const maxOffset =
-        listEl.offsetHeight - rowEl.offsetTop - rowEl.offsetHeight + 28;
-      const clamped = Math.max(minOffset, Math.min(maxOffset, rawOffset));
-      setDragOffsetY(clamped);
-    },
-    []
-  );
+  const captureCardPositions = useCallback((excludeId: DailySectionId) => {
+    const rects = new Map<DailySectionId, DOMRect>();
+    reorderRowRefs.current.forEach((el, id) => {
+      if (id === excludeId) return;
+      rects.set(id, el.getBoundingClientRect());
+    });
+    flipBeforeRectsRef.current = rects;
+  }, []);
 
   const handleSectionDragStart = (
     id: DailySectionId,
@@ -287,11 +369,20 @@ export function DailyTrackerView({
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    grabOffsetYRef.current = 24;
-    pointerYRef.current = e.clientY;
-    draggingSectionRef.current = id;
-    setDraggingSection(id);
-    setDragOffsetY(0);
+    const cardEl = reorderRowRefs.current.get(id);
+    if (!cardEl) return;
+    const rect = cardEl.getBoundingClientRect();
+    const drag: ActiveDragState = {
+      id,
+      width: rect.width,
+      height: rect.height,
+      grabOffsetX: e.clientX - rect.left,
+      grabOffsetY: e.clientY - rect.top,
+      x: rect.left,
+      y: rect.top,
+    };
+    activeDragRef.current = drag;
+    setActiveDrag(drag);
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       try {
         navigator.vibrate(14);
@@ -301,57 +392,149 @@ export function DailyTrackerView({
     }
   };
 
+  const draggingId = activeDrag?.id ?? null;
+
   useEffect(() => {
-    if (!draggingSection) return;
+    if (!draggingId) return;
 
     const handleWindowMove = (e: PointerEvent) => {
-      const draggedId = draggingSectionRef.current;
-      if (!draggedId) return;
+      const drag = activeDragRef.current;
+      if (!drag) return;
       e.preventDefault();
 
-      const pointerY = e.clientY;
-      pointerYRef.current = pointerY;
-      syncSectionDragOffset(draggedId, pointerY);
+      const nextX = e.clientX - drag.grabOffsetX;
+      const nextY = e.clientY - drag.grabOffsetY;
+      drag.x = nextX;
+      drag.y = nextY;
 
-      const listEl = reorderListRef.current;
-      if (!listEl) return;
-      const listTop = listEl.getBoundingClientRect().top;
+      if (floatingCardRef.current) {
+        floatingCardRef.current.style.transform = `translate3d(${nextX}px, ${nextY}px, 0) scale(1.015)`;
+      }
 
-      setSectionOrder((prev) => {
-        const fromIdx = prev.findIndex((s) => s === draggedId);
-        if (fromIdx < 0) return prev;
-
-        let targetIdx = fromIdx;
-        for (let i = 0; i < prev.length; i += 1) {
-          if (i === fromIdx) continue;
-          const el = reorderRowRefs.current.get(prev[i]);
-          if (!el) continue;
-          const midY = listTop + el.offsetTop + el.offsetHeight / 2;
-          if (i < fromIdx && pointerY < midY) {
-            targetIdx = i;
-            break;
-          }
-          if (i > fromIdx && pointerY > midY) {
-            targetIdx = i;
-          }
+      // Sanftes Auto-Scrollen am oberen/unteren Rand des Scroll-Containers
+      const scrollContainer = reorderListRef.current?.closest(
+        '.clean-scroll'
+      ) as HTMLElement | null;
+      if (scrollContainer) {
+        const sRect = scrollContainer.getBoundingClientRect();
+        const edgeZone = 60;
+        if (e.clientY < sRect.top + edgeZone) {
+          const factor = Math.max(
+            0.2,
+            (sRect.top + edgeZone - e.clientY) / edgeZone
+          );
+          scrollContainer.scrollTop -= Math.round(14 * factor);
+        } else if (e.clientY > sRect.bottom - edgeZone) {
+          const factor = Math.max(
+            0.2,
+            (e.clientY - (sRect.bottom - edgeZone)) / edgeZone
+          );
+          scrollContainer.scrollTop += Math.round(14 * factor);
         }
+      }
 
-        if (targetIdx === fromIdx) return prev;
+      const pointerY = e.clientY;
+      const draggedId = drag.id;
 
-        const copy = [...prev];
-        const [moved] = copy.splice(fromIdx, 1);
-        copy.splice(targetIdx, 0, moved);
-        saveSectionOrder(copy);
-        return copy;
-      });
+      if (isTabletLandscape) {
+        const containerEl = reorderListRef.current;
+        if (!containerEl) return;
+        const containerRect = containerEl.getBoundingClientRect();
+        const containerMidX = containerRect.left + containerRect.width / 2;
+        const dragCenterX = nextX + drag.width / 2;
+        const targetCol: ColumnKey =
+          dragCenterX < containerMidX ? 'left' : 'right';
+        const colEl =
+          targetCol === 'left' ? leftColRef.current : rightColRef.current;
+        if (!colEl) return;
+        const colTop = colEl.getBoundingClientRect().top;
+
+        setLandscapeColumns((prev) => {
+          const sourceCol: ColumnKey = prev.left.includes(draggedId)
+            ? 'left'
+            : 'right';
+          const sourceIdx = prev[sourceCol].indexOf(draggedId);
+          if (sourceIdx < 0) return prev;
+
+          const targetOthers = prev[targetCol].filter((id) => id !== draggedId);
+          let insertIdx = 0;
+          for (const otherId of targetOthers) {
+            const el = reorderRowRefs.current.get(otherId);
+            if (!el) continue;
+            // offsetTop ignoriert laufende CSS-Transforms -> 100 % stabiles Mittelpunkt-Tracking
+            const midY = colTop + el.offsetTop + el.offsetHeight / 2;
+            if (pointerY >= midY) {
+              insertIdx += 1;
+            }
+          }
+
+          if (sourceCol === targetCol && sourceIdx === insertIdx) {
+            return prev;
+          }
+
+          captureCardPositions(draggedId);
+
+          const nextLeft = prev.left.filter((id) => id !== draggedId);
+          const nextRight = prev.right.filter((id) => id !== draggedId);
+          const targetList = targetCol === 'left' ? nextLeft : nextRight;
+          targetList.splice(insertIdx, 0, draggedId);
+
+          const nextCols: LandscapeColumns = {
+            left: nextLeft,
+            right: nextRight,
+          };
+          saveLandscapeColumns(nextCols);
+          if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+            try {
+              navigator.vibrate(8);
+            } catch {
+              // ignore
+            }
+          }
+          return nextCols;
+        });
+      } else {
+        const listEl = reorderListRef.current;
+        if (!listEl) return;
+        const listTop = listEl.getBoundingClientRect().top;
+
+        setSectionOrder((prev) => {
+          const fromIdx = prev.indexOf(draggedId);
+          if (fromIdx < 0) return prev;
+
+          const others = prev.filter((id) => id !== draggedId);
+          let insertIdx = 0;
+          for (const otherId of others) {
+            const el = reorderRowRefs.current.get(otherId);
+            if (!el) continue;
+            const midY = listTop + el.offsetTop + el.offsetHeight / 2;
+            if (pointerY >= midY) {
+              insertIdx += 1;
+            }
+          }
+
+          if (insertIdx === fromIdx) return prev;
+
+          captureCardPositions(draggedId);
+
+          const nextOrder = [...others];
+          nextOrder.splice(insertIdx, 0, draggedId);
+          saveSectionOrder(nextOrder);
+          if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+            try {
+              navigator.vibrate(8);
+            } catch {
+              // ignore
+            }
+          }
+          return nextOrder;
+        });
+      }
     };
 
     const handleWindowEnd = () => {
-      const droppedId = draggingSectionRef.current;
-      draggingSectionRef.current = null;
-      lastDroppedRef.current = droppedId;
-      setDraggingSection(null);
-      setDragOffsetY(0);
+      activeDragRef.current = null;
+      setActiveDrag(null);
     };
 
     window.addEventListener('pointermove', handleWindowMove, { passive: false });
@@ -364,22 +547,29 @@ export function DailyTrackerView({
       window.removeEventListener('pointercancel', handleWindowEnd);
       window.removeEventListener('blur', handleWindowEnd);
     };
-  }, [draggingSection, syncSectionDragOffset]);
+  }, [draggingId, isTabletLandscape, captureCardPositions]);
 
-  // Nach dem Einklappen / nach jedem Listen-Tausch vor dem Paint nahtlos am Finger halten
+  // FLIP-Animation: verdrängte Karten gleiten sanft in ihre neue Andock-Position
   useLayoutEffect(() => {
-    if (draggingSection) {
-      syncSectionDragOffset(draggingSection, pointerYRef.current);
-      return;
-    }
-    if (lastDroppedRef.current) {
-      const el = reorderRowRefs.current.get(lastDroppedRef.current);
-      lastDroppedRef.current = null;
-      if (el) {
-        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      }
-    }
-  }, [sectionOrder, draggingSection, syncSectionDragOffset]);
+    const beforeRects = flipBeforeRectsRef.current;
+    if (!beforeRects || beforeRects.size === 0) return;
+    flipBeforeRectsRef.current = null;
+
+    beforeRects.forEach((beforeRect, id) => {
+      const el = reorderRowRefs.current.get(id);
+      if (!el) return;
+      const afterRect = el.getBoundingClientRect();
+      const dx = beforeRect.left - afterRect.left;
+      const dy = beforeRect.top - afterRect.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+
+      el.style.transition = 'none';
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      void el.offsetHeight;
+      el.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transform = 'translate3d(0, 0, 0)';
+    });
+  }, [sectionOrder, landscapeColumns]);
 
   const commitWeight = async () => {
     const parsed = parseDeNumberInput(weightInput);
@@ -577,7 +767,14 @@ export function DailyTrackerView({
       >
         {renderSectionHeader('weight', 'Körpergewicht (kg)', {
           compactTitle: true,
-          rightSlot: <FieldSourceControl source={log.fieldSources.bodyweight_kg} />,
+          rightSlot: (
+            <FieldSourceControl
+              source={log.fieldSources.bodyweight_kg}
+              autoCapable
+              hasCachedAutoValue={Boolean(log.autoCache.bodyweight_kg)}
+              onResetToAuto={() => void onResetToAuto('bodyweight_kg')}
+            />
+          ),
         })}
 
         {!collapsedSections.has('weight') && (
@@ -1555,68 +1752,91 @@ export function DailyTrackerView({
       ) : null,
   };
 
-  const visibleOrder = sectionOrder.filter(
-    (secId) => secId !== 'training' || rotationDays.length > 0
-  );
+  const isSectionVisible = (secId: DailySectionId) =>
+    secId !== 'training' || rotationDays.length > 0;
+
+  const visibleOrder = sectionOrder.filter(isSectionVisible);
+  const visibleLeft = landscapeColumns.left.filter(isSectionVisible);
+  const visibleRight = landscapeColumns.right.filter(isSectionVisible);
+
+  const renderSectionSlot = (secId: DailySectionId) => {
+    const isDragged = activeDrag?.id === secId;
+    return (
+      <div
+        key={secId}
+        ref={(el) => {
+          if (el) reorderRowRefs.current.set(secId, el);
+          else reorderRowRefs.current.delete(secId);
+        }}
+        className="relative"
+      >
+        {isDragged && activeDrag ? (
+          <div
+            style={{ height: `${activeDrag.height}px` }}
+            aria-hidden="true"
+            className="flex w-full items-center justify-center rounded-[var(--radius-card)] border border-dashed border-accent/55 bg-accent/[0.06] transition-all duration-150"
+          >
+            <span className="text-xs font-semibold text-accent/80">
+              {SECTION_LABELS[secId]}
+            </span>
+          </div>
+        ) : (
+          sectionsMap[secId]
+        )}
+      </div>
+    );
+  };
+
+  const floatingOverlay =
+    activeDrag && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            ref={floatingCardRef}
+            style={{
+              width: `${activeDrag.width}px`,
+              transform: `translate3d(${activeDragRef.current?.x ?? activeDrag.x}px, ${activeDragRef.current?.y ?? activeDrag.y}px, 0) scale(1.015)`,
+            }}
+            className="pointer-events-none fixed top-0 left-0 z-50 origin-top-left rounded-[var(--radius-card)] shadow-[0_24px_64px_rgba(0,0,0,0.88)] ring-2 ring-accent/75 will-change-transform"
+          >
+            {sectionsMap[activeDrag.id]}
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
-    <div
-      ref={reorderListRef}
-      className={`relative flex flex-col ${
-        draggingSection ? 'gap-2 touch-none select-none' : 'gap-2.5'
-      }`}
-    >
-      {visibleOrder.map((secId, idx) => {
-        const isDragging = draggingSection === secId;
-        const compactForDrag = draggingSection !== null;
-
-        return (
+    <>
+      {isTabletLandscape ? (
+        <div
+          ref={reorderListRef}
+          className={`relative grid grid-cols-2 items-start gap-3 ${
+            activeDrag ? 'touch-none select-none' : ''
+          }`}
+        >
           <div
-            key={secId}
-            ref={(el) => {
-              if (el) reorderRowRefs.current.set(secId, el);
-              else reorderRowRefs.current.delete(secId);
-            }}
-            style={
-              isDragging
-                ? {
-                    transform: `translate3d(0, ${dragOffsetY}px, 0) scale(1.02)`,
-                    zIndex: 35,
-                  }
-                : undefined
-            }
-            className={
-              compactForDrag
-                ? `relative flex min-h-[48px] items-center justify-between gap-2 rounded-[14px] border px-3 py-2.5 ${
-                    isDragging
-                      ? 'border-accent bg-surface-elevated shadow-[0_16px_40px_rgba(0,0,0,0.88)] ring-2 ring-accent/80'
-                      : 'border-dashed border-white/15 bg-surface/80 opacity-85 transition-transform duration-150'
-                  }`
-                : 'relative'
-            }
+            ref={leftColRef}
+            className="relative flex min-h-[120px] min-w-0 flex-col gap-3"
           >
-            {compactForDrag ? (
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <span
-                  className={`flex h-7 w-6 shrink-0 items-center justify-center rounded-[6px] ${
-                    isDragging ? 'bg-accent text-white' : 'text-ink-muted'
-                  }`}
-                >
-                  <GripVertical size={15} />
-                </span>
-                <span className="w-5 shrink-0 font-mono text-xs font-bold text-accent tabular-nums">
-                  {idx + 1}.
-                </span>
-                <span className="truncate text-sm font-semibold text-white">
-                  {SECTION_LABELS[secId]}
-                </span>
-              </div>
-            ) : (
-              sectionsMap[secId]
-            )}
+            {visibleLeft.map(renderSectionSlot)}
           </div>
-        );
-      })}
-    </div>
+          <div
+            ref={rightColRef}
+            className="relative flex min-h-[120px] min-w-0 flex-col gap-3"
+          >
+            {visibleRight.map(renderSectionSlot)}
+          </div>
+        </div>
+      ) : (
+        <div
+          ref={reorderListRef}
+          className={`relative flex flex-col gap-2.5 ${
+            activeDrag ? 'touch-none select-none' : ''
+          }`}
+        >
+          {visibleOrder.map(renderSectionSlot)}
+        </div>
+      )}
+      {floatingOverlay}
+    </>
   );
 }

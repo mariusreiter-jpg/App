@@ -40,7 +40,7 @@ export function BottomNavBar({
       aria-label="Hauptnavigation"
       className="pointer-events-none absolute inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-20"
     >
-      <div className="pointer-events-auto grid h-[var(--spacing-bottom-nav)] grid-cols-5 items-center gap-1 rounded-[30px] border border-white/[0.08] bg-[#1c1c1e]/92 p-1.5 backdrop-blur-xl shadow-[var(--shadow-dock)]">
+      <div className="pointer-events-auto mx-auto grid h-[var(--spacing-bottom-nav)] max-w-[520px] grid-cols-5 items-center gap-1 rounded-[30px] border border-white/[0.08] bg-[#1c1c1e]/92 p-1.5 backdrop-blur-xl shadow-[var(--shadow-dock)]">
         {PRIMARY_ROUTES.map((route) => {
           const Icon = TAB_ICONS[route.id] ?? CalendarDays;
           const isActive = activeRoute === route.id && !moreOpen;

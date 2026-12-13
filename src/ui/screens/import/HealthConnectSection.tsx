@@ -8,6 +8,7 @@ import {
   HeartPulse,
   Info,
   RefreshCw,
+  Scale,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -101,7 +102,16 @@ const NUTRITION_TRACKER_APPS: ReadonlyArray<ExternalAppOption> = [
   },
 ];
 
+const SCALE_APPS: ReadonlyArray<ExternalAppOption> = [
+  { id: 'withings', label: 'Withings', packageName: 'com.withings.wiscale2' },
+  { id: 'openscale', label: 'openScale', packageName: 'com.health.openscale' },
+  { id: 'mi_fitness', label: 'Mi Fitness', packageName: 'com.xiaomi.wearable' },
+  { id: 'renpho', label: 'Renpho', packageName: 'com.qingniu.renpho' },
+  { id: 'beurer', label: 'Beurer', packageName: 'com.beurer.healthmanagerpro' },
+];
+
 const STORAGE_KEY_TRACKER = 'eisen_preferred_tracker_app';
+const STORAGE_KEY_SCALE = 'eisen_preferred_scale_app';
 const STORAGE_KEY_NUTRITION = 'eisen_preferred_nutrition_app';
 
 interface SourceFilterOption {
@@ -219,6 +229,9 @@ export function HealthConnectSection({
   const [selectedTrackerId, setSelectedTrackerId] = useState<string>(() =>
     readStoredAppId(STORAGE_KEY_TRACKER, FITNESS_TRACKER_APPS, 'mi_fitness')
   );
+  const [selectedScaleId, setSelectedScaleId] = useState<string>(() =>
+    readStoredAppId(STORAGE_KEY_SCALE, SCALE_APPS, 'withings')
+  );
   const [selectedNutritionId, setSelectedNutritionId] = useState<string>(() =>
     readStoredAppId(STORAGE_KEY_NUTRITION, NUTRITION_TRACKER_APPS, 'fddb')
   );
@@ -247,6 +260,8 @@ export function HealthConnectSection({
   const selectedTracker =
     FITNESS_TRACKER_APPS.find((a) => a.id === selectedTrackerId) ??
     FITNESS_TRACKER_APPS[0];
+  const selectedScale =
+    SCALE_APPS.find((a) => a.id === selectedScaleId) ?? SCALE_APPS[0];
   const selectedNutrition =
     NUTRITION_TRACKER_APPS.find((a) => a.id === selectedNutritionId) ??
     NUTRITION_TRACKER_APPS[0];
@@ -290,6 +305,15 @@ export function HealthConnectSection({
     setSelectedTrackerId(id);
     try {
       localStorage.setItem(STORAGE_KEY_TRACKER, id);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSelectScale = (id: string) => {
+    setSelectedScaleId(id);
+    try {
+      localStorage.setItem(STORAGE_KEY_SCALE, id);
     } catch {
       // ignore
     }
@@ -388,13 +412,21 @@ export function HealthConnectSection({
             shouldClearOldHc && clearedDays > 0
               ? `${clearedDays} alte HC-Tage bereinigt · `
               : '';
-          if (res.stepsDaysCount === 0 && res.sleepDaysCount === 0) {
+          if (
+            res.stepsDaysCount === 0 &&
+            res.sleepDaysCount === 0 &&
+            res.weightDaysCount === 0
+          ) {
             setNotice(
-              `${clearPrefix}Sync #${res.batchId}: Keine Schritte- oder Schlafdaten für die gewählte Quelle in Health Connect gefunden (Ernährung: ${res.nutritionDaysCount}, Trainings: ${res.exerciseSessionsStored}). Prüfe unter „Erkannt in Health Connect“, welche App tatsächlich Daten schreibt.`
+              `${clearPrefix}Sync #${res.batchId}: Keine Schritte-, Schlaf- oder Gewichtsdaten für die gewählte Quelle in Health Connect gefunden (Ernährung: ${res.nutritionDaysCount}, Trainings: ${res.exerciseSessionsStored}). Prüfe unter „Erkannt in Health Connect“ oder in der Rohdaten-Prüfung, welche App tatsächlich Daten schreibt.`
             );
           } else {
+            const weightPart =
+              res.weightDaysCount > 0
+                ? ` · Gewicht ${res.weightDaysCount} Tage`
+                : '';
             setNotice(
-              `${clearPrefix}Health Connect Sync #${res.batchId}: Schritte ${res.stepsDaysCount} Tage · Schlaf ${res.sleepDaysCount} Nächte · Ernährung ${res.nutritionDaysCount} Tage · ${res.exerciseSessionsStored} Trainings (${res.fieldsApplied} Felder aktualisiert).`
+              `${clearPrefix}Health Connect Sync #${res.batchId}: Schritte ${res.stepsDaysCount} Tage · Schlaf ${res.sleepDaysCount} Nächte${weightPart} · Ernährung ${res.nutritionDaysCount} Tage · ${res.exerciseSessionsStored} Trainings (${res.fieldsApplied} Felder aktualisiert).`
             );
           }
           return;
@@ -502,17 +534,17 @@ export function HealthConnectSection({
           />
           <div>
             <h2 className="font-display text-base font-bold text-ink">
-              Health Connect · Tracker &amp; Ernährung
+              Health Connect · Tracker, Waage &amp; Ernährung
             </h2>
             <p className="text-[11px] text-ink-muted">
-              Mi Fitness, Garmin, Samsung Health, Google Fit · YAZIO, FDDB, Cronometer
+              Mi Fitness, Health Sync, Garmin · Withings-Waage · FDDB, YAZIO
             </p>
           </div>
         </div>
         <SourceIcon source="health_connect" showLabel />
       </div>
 
-      {/* ===== TRACKER- & KALORIEN-APP AUSWAHL + SCHNELLSTART ===== */}
+      {/* ===== TRACKER-, WAAGEN- & KALORIEN-APP SCHNELLSTART ===== */}
       <div className="mt-3 space-y-2.5 rounded-[var(--radius-control)] border border-accent-secondary/40 bg-surface-elevated p-2.5">
         <div className="flex items-start gap-2">
           <Smartphone
@@ -525,20 +557,20 @@ export function HealthConnectSection({
               App-Schnellstart (nur zum Öffnen der App)
             </p>
             <p className="mt-0.5 text-[11px] leading-relaxed text-ink-secondary">
-              Öffnet deine Tracker- oder Kalorien-App, damit sie aktuelle Daten
-              an Health Connect überträgt. Welche App ausgelesen wird, stellst
-              du darunter im Quellen-Filter ein.
+              Öffnet deine Tracker-, Waagen- oder Kalorien-App, damit sie
+              aktuelle Daten an Health Connect überträgt. Welche App ausgelesen
+              wird, stellst du darunter im Quellen-Filter ein.
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <div>
             <label
               htmlFor="hc-tracker-app"
               className="mb-1 block text-[10px] font-semibold text-ink-muted"
             >
-              Tracker-App öffnen
+              Tracker / Bridge öffnen
             </label>
             <select
               id="hc-tracker-app"
@@ -547,6 +579,27 @@ export function HealthConnectSection({
               className="min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-xs font-semibold text-ink focus:border-[var(--color-accent-border)] focus:outline-none"
             >
               {FITNESS_TRACKER_APPS.map((app) => (
+                <option key={app.id} value={app.id}>
+                  {app.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="hc-scale-app"
+              className="mb-1 block text-[10px] font-semibold text-ink-muted"
+            >
+              Waagen-App öffnen
+            </label>
+            <select
+              id="hc-scale-app"
+              value={selectedScaleId}
+              onChange={(e) => handleSelectScale(e.target.value)}
+              className="min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-xs font-semibold text-ink focus:border-[var(--color-accent-border)] focus:outline-none"
+            >
+              {SCALE_APPS.map((app) => (
                 <option key={app.id} value={app.id}>
                   {app.label}
                 </option>
@@ -576,7 +629,7 @@ export function HealthConnectSection({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
           <button
             type="button"
             onClick={() => handleOpenExternal(selectedTracker)}
@@ -584,6 +637,14 @@ export function HealthConnectSection({
           >
             <ExternalLink size={13} aria-hidden="true" />
             <span className="truncate">{selectedTracker.label}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenExternal(selectedScale)}
+            className="flex min-h-[var(--spacing-touch)] items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-[11px] font-semibold text-ink-secondary transition-colors hover:border-accent-secondary hover:text-ink"
+          >
+            <Scale size={13} aria-hidden="true" />
+            <span className="truncate">{selectedScale.label}</span>
           </button>
           <button
             type="button"
@@ -780,7 +841,7 @@ export function HealthConnectSection({
                 if (bridge?.requestPermissions) {
                   bridge.requestPermissions();
                   setNotice(
-                    'Health-Connect-Rechte-Dialog geöffnet. Bitte dort auch „Ernährung“ freigeben.'
+                    'Health-Connect-Rechte-Dialog geöffnet. Bitte dort auch „Körpergewicht“ (Withings-Waage) und „Ernährung“ freigeben.'
                   );
                 } else {
                   triggerOpenHealthConnectSettings();
@@ -1017,8 +1078,11 @@ export function HealthConnectSection({
       {lastResult && (
         <p className="mt-2 font-mono text-[11px] text-ink-secondary tabular-nums">
           Lauf #{lastResult.batchId}: Schritte {lastResult.stepsDaysCount} ·
-          Schlaf {lastResult.sleepDaysCount} · Ernährung{' '}
-          {lastResult.nutritionDaysCount} · Trainings{' '}
+          Schlaf {lastResult.sleepDaysCount}
+          {lastResult.weightDaysCount > 0
+            ? ` · Gewicht ${lastResult.weightDaysCount}`
+            : ''}{' '}
+          · Ernährung {lastResult.nutritionDaysCount} · Trainings{' '}
           {lastResult.exerciseSessionsStored} ·{' '}
           {lastResult.protectedManualFields} manuell geschützt.
         </p>

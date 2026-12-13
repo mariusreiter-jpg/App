@@ -117,6 +117,10 @@ function getExistingFieldValue(
       return existing.proteinG;
     case 'carbs_g':
       return existing.carbsG;
+    case 'bodyweight_kg':
+      return existing.bodyweightKg;
+    case 'weigh_in_time':
+      return existing.weighInTime;
     case 'fat_g':
       return existing.fatG;
   }

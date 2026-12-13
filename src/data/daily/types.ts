@@ -42,6 +42,8 @@ export type DailyTrackedFieldKey =
  */
 export const AUTO_CAPABLE_DAILY_FIELDS: ReadonlySet<DailyTrackedFieldKey> =
   new Set<DailyTrackedFieldKey>([
+    'bodyweight_kg',
+    'weigh_in_time',
     'calories_kcal',
     'protein_g',
     'carbs_g',
@@ -56,6 +58,8 @@ export const AUTO_CAPABLE_DAILY_FIELDS: ReadonlySet<DailyTrackedFieldKey> =
   ]);
 
 export type AutoCapableDailyFieldKey =
+  | 'bodyweight_kg'
+  | 'weigh_in_time'
   | 'calories_kcal'
   | 'protein_g'
   | 'carbs_g'

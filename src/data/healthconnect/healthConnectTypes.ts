@@ -8,6 +8,7 @@ export type HealthConnectPermissionKey =
   | 'READ_SLEEP'
   | 'READ_EXERCISE'
   | 'READ_NUTRITION'
+  | 'READ_WEIGHT'
   | 'READ_RESTING_HEART_RATE'
   | 'READ_HEART_RATE_VARIABILITY';
 
@@ -47,6 +48,13 @@ export const HEALTH_CONNECT_PERMISSIONS: ReadonlyArray<HealthConnectPermissionMe
       androidPermission: 'android.permission.health.READ_NUTRITION',
       label: 'Ernährung (gegessen)',
       description: 'Gegessene kcal, Protein, Carbs & Fett aus YAZIO, FDDB, Cronometer u. a.',
+      optional: true,
+    },
+    {
+      key: 'READ_WEIGHT',
+      androidPermission: 'android.permission.health.READ_WEIGHT',
+      label: 'Körpergewicht (Waage)',
+      description: 'Morgengewicht & Wiegezeit von Withings, openScale, Xiaomi u. a. (WeightRecord)',
       optional: true,
     },
     {
@@ -240,6 +248,12 @@ export interface RawHcNutritionRecord {
   fatG?: number | null;
 }
 
+export interface RawHcWeightRecord {
+  timeIso: string;
+  weightKg: number;
+  sourceApp?: string | null;
+}
+
 export interface RawHealthConnectPayload {
   syncedAtIso?: string;
   timeZone?: string; // Default: Europe/Berlin
@@ -247,12 +261,15 @@ export interface RawHealthConnectPayload {
   sleepSessions: RawHcSleepSession[];
   exerciseSessions: RawHcExerciseSession[];
   nutritionRecords?: RawHcNutritionRecord[];
+  weightRecords?: RawHcWeightRecord[];
   restingHeartRates?: RawHcRestingHrRecord[];
   hrvRecords?: RawHcHrvRecord[];
 }
 
 export interface AggregatedHcDay {
   logDate: string; // YYYY-MM-DD lokal
+  bodyweightKg: number | null;
+  weighInTime: string | null; // HH:MM
   steps: number | null;
   cardioMinutes: number | null;
   exerciseSessions: HcExerciseSessionItem[];
@@ -417,6 +434,10 @@ export function aggregateHealthConnectRecords(
   >();
   const rhrSamplesByDate = new Map<string, number[]>();
   const hrvSamplesByDate = new Map<string, number[]>();
+  const weightSamplesByDate = new Map<
+    string,
+    Array<{ ms: number; hhMm: string; kg: number }>
+  >();
 
   let recordsTotal = 0;
   let recordsRejected = 0;
@@ -663,12 +684,33 @@ export function aggregateHealthConnectRecords(
     nutritionByDate.set(start.dateIso, acc);
   }
 
+  // 7. Optional: Körpergewicht (Waage – Withings, openScale, Xiaomi u. a.)
+  //    Für das morgendliche Nüchterngewicht zählt die früheste Messung des Tages;
+  //    bei Doppelmessung innerhalb von 30 Minuten gewinnt die stabilere letzte Messung dieses Morgen-Blocks.
+  for (const wt of payload.weightRecords ?? []) {
+    recordsTotal += 1;
+    const dt = formatDateAndTimeInZone(wt.timeIso, tz);
+    if (
+      !dt ||
+      !Number.isFinite(wt.weightKg) ||
+      wt.weightKg < 25 ||
+      wt.weightKg > 300
+    ) {
+      recordsRejected += 1;
+      continue;
+    }
+    const list = weightSamplesByDate.get(dt.dateIso) ?? [];
+    list.push({ ms: dt.ms, hhMm: dt.hhMm, kg: wt.weightKg });
+    weightSamplesByDate.set(dt.dateIso, list);
+  }
+
   // Alle gefundenen Tage zusammenführen
   const allDates = new Set<string>([
     ...stepsByDate.keys(),
     ...mainSleepByDate.keys(),
     ...sessionsByDate.keys(),
     ...nutritionByDate.keys(),
+    ...weightSamplesByDate.keys(),
     ...rhrSamplesByDate.keys(),
     ...hrvSamplesByDate.keys(),
   ]);
@@ -703,8 +745,24 @@ export function aggregateHealthConnectRecords(
           )
         : null;
 
+    const wtList = weightSamplesByDate.get(logDate);
+    let bodyweightKg: number | null = null;
+    let weighInTime: string | null = null;
+    if (wtList && wtList.length > 0) {
+      const sortedWt = [...wtList].sort((a, b) => a.ms - b.ms);
+      const earliestMs = sortedWt[0].ms;
+      const morningCluster = sortedWt.filter(
+        (item) => item.ms - earliestMs <= 30 * 60_000
+      );
+      const chosen = morningCluster[morningCluster.length - 1] ?? sortedWt[0];
+      bodyweightKg = Number(chosen.kg.toFixed(1));
+      weighInTime = chosen.hhMm;
+    }
+
     return {
       logDate,
+      bodyweightKg,
+      weighInTime,
       steps: stepsByDate.get(logDate) ?? null,
       cardioMinutes,
       exerciseSessions: sessions,

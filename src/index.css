@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
+@custom-variant tablet-land (&:where([data-tablet-landscape="true"], [data-tablet-landscape="true"] *));
 
 /**
  * Zentrales Clean-Dark-Designsystem (inspiriert von modernem Neo-Banking / C24 Dark).

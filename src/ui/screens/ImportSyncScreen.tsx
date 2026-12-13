@@ -277,17 +277,19 @@ export function ImportSyncScreen({
         <SourceIcon source="health_connect" showLabel />
       </header>
 
-      {/* ===== SCHRITT 8 (SPEC 3.7): HEALTH CONNECT SYNC ===== */}
-      <HealthConnectSection
-        onSynced={() => {
-          void loadBatches();
-          onDataChanged();
-        }}
-        onOpenSettings={onOpenSettings}
-      />
+      <div className="flex flex-col gap-3.5 tablet-land:grid tablet-land:grid-cols-2 tablet-land:items-start tablet-land:gap-4">
+        {/* ===== SCHRITT 8 (SPEC 3.7): HEALTH CONNECT SYNC ===== */}
+        <HealthConnectSection
+          onSynced={() => {
+            void loadBatches();
+            onDataChanged();
+          }}
+          onOpenSettings={onOpenSettings}
+        />
 
-      {/* ===== DATEIAUSWAHL: XIAOMI .ZIP (AES) ODER ENTPACKTE .CSV ===== */}
-      <AppCard className="p-3">
+        <div className="flex flex-col gap-3.5">
+          {/* ===== DATEIAUSWAHL: XIAOMI .ZIP (AES) ODER ENTPACKTE .CSV ===== */}
+          <AppCard className="p-3">
         <div className="flex items-start justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-bold text-ink">
@@ -685,6 +687,8 @@ export function ImportSyncScreen({
           </ul>
         )}
       </AppCard>
+        </div>
+      </div>
     </div>
   );
 }
