@@ -10,6 +10,7 @@ import {
 import {
   parseFieldSourcesJson,
   serializeFieldSourcesJson,
+  type AutoCapableDailyFieldKey,
 } from '../daily/types';
 import {
   getLocalNowIso,
@@ -320,6 +321,61 @@ export function syncHealthConnectPayloadSync(
 
   db.run('BEGIN TRANSACTION');
   try {
+    // Alte kaputte Health-Connect-Schlaffragmente (< 60 Min., z. B. aus unzusammenhängenden
+    // 10- oder 40-Min.-Blöcken früherer Syncs) automatisch bereinigen – Manuell & Xiaomi-CSV bleiben 100 % geschützt!
+    const syncedSleepDates = new Set(
+      aggregated.days
+        .filter((d) => d.sleepDurationMinutes !== null)
+        .map((d) => d.logDate)
+    );
+    const staleShortSleepRows = db.exec(
+      `SELECT log_date, field_sources_json
+       FROM daily_logs
+       WHERE sleep_duration_minutes IS NOT NULL
+         AND sleep_duration_minutes < 60
+         AND field_sources_json IS NOT NULL`
+    );
+    for (const row of staleShortSleepRows[0]?.values ?? []) {
+      const logDate = String(row[0]);
+      if (syncedSleepDates.has(logDate)) continue;
+      const parsed = parseFieldSourcesJson(String(row[1]));
+      if (parsed.sources.sleep_duration_minutes !== 'health_connect') continue;
+
+      const nextSources = { ...parsed.sources };
+      const nextAutoCache = { ...parsed.autoCache };
+      delete nextSources.sleep_duration_minutes;
+      if (nextSources.bedtime === 'health_connect') delete nextSources.bedtime;
+      if (nextSources.waketime === 'health_connect') delete nextSources.waketime;
+      if (nextAutoCache.sleep_duration_minutes?.source === 'health_connect') {
+        delete nextAutoCache.sleep_duration_minutes;
+      }
+      if (nextAutoCache.bedtime?.source === 'health_connect') {
+        delete nextAutoCache.bedtime;
+      }
+      if (nextAutoCache.waketime?.source === 'health_connect') {
+        delete nextAutoCache.waketime;
+      }
+
+      db.run(
+        `UPDATE daily_logs
+         SET sleep_duration_minutes = NULL,
+             bedtime = CASE WHEN ? THEN NULL ELSE bedtime END,
+             waketime = CASE WHEN ? THEN NULL ELSE waketime END,
+             field_sources_json = ?
+         WHERE log_date = ?`,
+        [
+          parsed.sources.bedtime === 'health_connect' ? 1 : 0,
+          parsed.sources.waketime === 'health_connect' ? 1 : 0,
+          serializeFieldSourcesJson(
+            nextSources,
+            nextAutoCache,
+            parsed.hcExerciseSessions
+          ),
+          logDate,
+        ]
+      );
+    }
+
     for (const day of aggregated.days) {
       const patch: AutomaticDailyFieldsPatch = {};
       if (day.steps !== null) {
@@ -446,6 +502,77 @@ export async function syncHealthConnectPayload(
   const result = syncHealthConnectPayloadSync(db, payload, label);
   await persistLocalSqliteDb();
   return result;
+}
+
+const HC_RESETTABLE_TRACKER_FIELDS: ReadonlyArray<AutoCapableDailyFieldKey> = [
+  'steps',
+  'sleep_duration_minutes',
+  'bedtime',
+  'waketime',
+  'resting_hr_bpm',
+  'hrv_ms',
+];
+
+/**
+ * Entfernt ausschließlich `health_connect`-gespeicherte Schritte-, Schlaf-, RHR- und HRV-Werte,
+ * damit ein Wechsel des Quellen-Filters (z. B. von „Alle Apps“ auf „Nur Garmin Connect“)
+ * alte fehlerhafte Health-Connect-Einträge sauber entfernt.
+ * Manuelle Werte (`manual`), Xiaomi-CSV-Werte (`xiaomi_csv`) und Ernährung bleiben 100 % unberührt!
+ */
+export function clearHealthConnectTrackerValuesSync(db: Database): number {
+  const res = db.exec(
+    'SELECT log_date, field_sources_json FROM daily_logs WHERE field_sources_json IS NOT NULL'
+  );
+  let clearedDays = 0;
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    for (const row of res[0]?.values ?? []) {
+      const logDate = String(row[0]);
+      const parsed = parseFieldSourcesJson(String(row[1]));
+      const nextSources = { ...parsed.sources };
+      const nextAutoCache = { ...parsed.autoCache };
+      const setClauses: string[] = [];
+
+      for (const field of HC_RESETTABLE_TRACKER_FIELDS) {
+        if (nextSources[field] === 'health_connect') {
+          setClauses.push(`${field} = NULL`);
+          delete nextSources[field];
+        }
+        if (nextAutoCache[field]?.source === 'health_connect') {
+          delete nextAutoCache[field];
+        }
+      }
+
+      if (setClauses.length > 0) {
+        setClauses.push('field_sources_json = ?');
+        db.run(
+          `UPDATE daily_logs SET ${setClauses.join(', ')} WHERE log_date = ?`,
+          [
+            serializeFieldSourcesJson(
+              nextSources,
+              nextAutoCache,
+              parsed.hcExerciseSessions
+            ),
+            logDate,
+          ]
+        );
+        clearedDays += 1;
+      }
+    }
+    db.run('COMMIT');
+    return clearedDays;
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
+export async function clearHealthConnectTrackerValues(): Promise<number> {
+  const db = await getLocalSqliteDb();
+  const clearedDays = clearHealthConnectTrackerValuesSync(db);
+  await persistLocalSqliteDb();
+  return clearedDays;
 }
 
 /** ===== STATUS-ABFRAGE (OHNE PLAY-DIENSTE IM BROWSER EHRLICH ANGEZEIGT) ===== */

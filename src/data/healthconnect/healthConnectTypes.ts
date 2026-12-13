@@ -207,6 +207,7 @@ export interface RawHcSleepSession {
   id?: string;
   startTimeIso: string;
   endTimeIso: string;
+  sourceApp?: string | null;
   stages?: RawHcSleepStage[];
 }
 
@@ -309,36 +310,74 @@ function formatDateAndTimeInZone(
   };
 }
 
-function computeSleepDurationMinutes(session: RawHcSleepSession): number {
+const SLEEP_STITCH_MAX_GAP_MS = 90 * 60_000;
+const MIN_MAIN_SLEEP_MINUTES = 60;
+
+/**
+ * Extrahiert echte Schlaf-Intervalle [startMs, endMs] aus einer Health-Connect-SleepSession.
+ * - Bei vorhandenen Schlafphasen zählen nur `sleeping`, `light`, `deep`, `rem` (nicht `awake`/`out_of_bed`).
+ * - Reine Wach-Einträge liefern `[]` statt irrtümlich als Schlafzeit zu zählen.
+ */
+function extractSleepIntervals(session: RawHcSleepSession): Array<[number, number]> {
   const startMs = new Date(session.startTimeIso).getTime();
   const endMs = new Date(session.endTimeIso).getTime();
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
-    return 0;
+    return [];
   }
 
-  // Wenn detaillierte Schlafphasen vorhanden sind, nur echte Schlafphasen summieren
   if (session.stages && session.stages.length > 0) {
-    let sleepMs = 0;
+    const classified: Array<[number, number]> = [];
+    const unknown: Array<[number, number]> = [];
+    let sawAwakeOrOut = false;
+
     for (const stage of session.stages) {
+      const s = new Date(stage.startTimeIso).getTime();
+      const e = new Date(stage.endTimeIso).getTime();
+      if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) continue;
       if (
         stage.stage === 'sleeping' ||
         stage.stage === 'light' ||
         stage.stage === 'deep' ||
         stage.stage === 'rem'
       ) {
-        const s = new Date(stage.startTimeIso).getTime();
-        const e = new Date(stage.endTimeIso).getTime();
-        if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
-          sleepMs += e - s;
-        }
+        classified.push([s, e]);
+      } else if (stage.stage === 'unknown') {
+        unknown.push([s, e]);
+      } else if (stage.stage === 'awake' || stage.stage === 'out_of_bed') {
+        sawAwakeOrOut = true;
       }
     }
-    if (sleepMs > 0) {
-      return Math.round(sleepMs / 60_000);
-    }
+
+    if (classified.length > 0) return classified;
+    if (unknown.length > 0) return unknown;
+    if (sawAwakeOrOut) return [];
   }
 
-  return Math.round((endMs - startMs) / 60_000);
+  return [[startMs, endMs]];
+}
+
+/**
+ * Verschmilzt überlappende/angrenzende Zeitintervalle und liefert die Gesamtdauer in Minuten.
+ * Verhindert Doppelzählung, wenn eine App überlappende Schlaf-Records schreibt.
+ */
+function sumMergedIntervalsMinutes(intervals: ReadonlyArray<[number, number]>): number {
+  if (intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let totalMs = 0;
+  let [curStart, curEnd] = sorted[0];
+
+  for (let i = 1; i < sorted.length; i += 1) {
+    const [nextStart, nextEnd] = sorted[i];
+    if (nextStart <= curEnd) {
+      if (nextEnd > curEnd) curEnd = nextEnd;
+    } else {
+      totalMs += curEnd - curStart;
+      curStart = nextStart;
+      curEnd = nextEnd;
+    }
+  }
+  totalMs += curEnd - curStart;
+  return Math.round(totalMs / 60_000);
 }
 
 /**
@@ -394,33 +433,84 @@ export function aggregateHealthConnectRecords(
     stepsByDate.set(start.dateIso, prev + Math.round(rec.count));
   }
 
-  // 2. Schlaf: Hauptschlaf = längste Session pro Aufwach-Datum (endTime)
+  // 2. Schlaf: Zusammenhängende Schlaf-Blöcke derselben App (z. B. Garmin / Google Fit
+  //    mit einzelnen 10–40-Min.-Phasen-Records) zu einer vollständigen Nacht zusammenfügen
+  //    (Lücke <= 90 Min.), dann längste Hauptnacht (>= 60 Min.) pro Aufwach-Datum wählen.
+  const sleepSegmentsByApp = new Map<
+    string,
+    Array<{ startMs: number; endMs: number; intervals: Array<[number, number]> }>
+  >();
+
   for (const session of payload.sleepSessions) {
     recordsTotal += 1;
     const start = formatDateAndTimeInZone(session.startTimeIso, tz);
     const end = formatDateAndTimeInZone(session.endTimeIso, tz);
-    const durationMinutes = computeSleepDurationMinutes(session);
-    if (!start || !end || durationMinutes <= 0) {
+    if (!start || !end || end.ms <= start.ms) {
       recordsRejected += 1;
       continue;
     }
-    const wakeDate = end.dateIso;
-    const existing = mainSleepByDate.get(wakeDate);
-    if (!existing) {
-      mainSleepByDate.set(wakeDate, {
-        durationMinutes,
-        bedtime: start.hhMm,
-        waketime: end.hhMm,
-      });
-    } else if (durationMinutes > existing.durationMinutes) {
-      sleepNapsIgnored += 1;
-      mainSleepByDate.set(wakeDate, {
-        durationMinutes,
-        bedtime: start.hhMm,
-        waketime: end.hhMm,
-      });
-    } else {
-      sleepNapsIgnored += 1;
+    const intervals = extractSleepIntervals(session);
+    if (intervals.length === 0) {
+      // Reines Wach-Segment (awake/out_of_bed) – kein Schlaf
+      continue;
+    }
+    const appKey = session.sourceApp?.trim() || '__default__';
+    const list = sleepSegmentsByApp.get(appKey) ?? [];
+    list.push({ startMs: start.ms, endMs: end.ms, intervals });
+    sleepSegmentsByApp.set(appKey, list);
+  }
+
+  for (const segments of sleepSegmentsByApp.values()) {
+    segments.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+    const episodes: Array<{
+      startMs: number;
+      endMs: number;
+      intervals: Array<[number, number]>;
+    }> = [];
+
+    for (const seg of segments) {
+      const last = episodes[episodes.length - 1];
+      if (last && seg.startMs - last.endMs <= SLEEP_STITCH_MAX_GAP_MS) {
+        last.endMs = Math.max(last.endMs, seg.endMs);
+        last.intervals.push(...seg.intervals);
+      } else {
+        episodes.push({
+          startMs: seg.startMs,
+          endMs: seg.endMs,
+          intervals: [...seg.intervals],
+        });
+      }
+    }
+
+    for (const ep of episodes) {
+      const durationMinutes = sumMergedIntervalsMinutes(ep.intervals);
+      if (durationMinutes < MIN_MAIN_SLEEP_MINUTES) {
+        // Kurze Einzelfragmente / Nickerchen (< 60 Min.) nie als Hauptschlaf speichern
+        sleepNapsIgnored += 1;
+        continue;
+      }
+      const bed = formatDateAndTimeInZone(new Date(ep.startMs).toISOString(), tz);
+      const wake = formatDateAndTimeInZone(new Date(ep.endMs).toISOString(), tz);
+      if (!bed || !wake) continue;
+
+      const wakeDate = wake.dateIso;
+      const existing = mainSleepByDate.get(wakeDate);
+      if (!existing) {
+        mainSleepByDate.set(wakeDate, {
+          durationMinutes,
+          bedtime: bed.hhMm,
+          waketime: wake.hhMm,
+        });
+      } else if (durationMinutes > existing.durationMinutes) {
+        sleepNapsIgnored += 1;
+        mainSleepByDate.set(wakeDate, {
+          durationMinutes,
+          bedtime: bed.hhMm,
+          waketime: wake.hhMm,
+        });
+      } else {
+        sleepNapsIgnored += 1;
+      }
     }
   }
 

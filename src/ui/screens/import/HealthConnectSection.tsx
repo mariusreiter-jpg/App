@@ -21,6 +21,7 @@ import {
 } from '../../../data/healthconnect/healthConnectTypes';
 import {
   buildBrowserPreviewHcTestPayload,
+  clearHealthConnectTrackerValues,
   getDetectedHealthConnectSources,
   getHealthConnectSourcePrefs,
   getHealthConnectStatusSnapshot,
@@ -289,7 +290,7 @@ export function HealthConnectSection({
     }
   };
 
-  const handleSyncNow = async () => {
+  const handleSyncNow = async (clearOldHcFirst = false) => {
     setSyncing(true);
     setNotice(null);
     try {
@@ -307,22 +308,31 @@ export function HealthConnectSection({
         (bridge?.syncNowWithOptionsJson || bridge?.syncNowJson) &&
         effectiveStatusCode === 'ready'
       ) {
+        const clearedDays = clearOldHcFirst
+          ? await clearHealthConnectTrackerValues()
+          : 0;
         const payload = readNativeHealthConnectPayload(sourcePrefs);
         if (payload) {
           const res = await syncHealthConnectPayload(
             payload,
-            'Health Connect (Manuell)'
+            clearOldHcFirst
+              ? 'Health Connect (Neuaufbau)'
+              : 'Health Connect (Manuell)'
           );
           setLastResult(res);
           await loadSnapshot();
           onSynced();
-          if (res.stepsDaysCount === 0) {
+          const clearPrefix =
+            clearOldHcFirst && clearedDays > 0
+              ? `${clearedDays} alte HC-Tage bereinigt · `
+              : '';
+          if (res.stepsDaysCount === 0 && res.sleepDaysCount === 0) {
             setNotice(
-              `Sync #${res.batchId} abgeschlossen (Schlaf: ${res.sleepDaysCount}, Ernährung: ${res.nutritionDaysCount}, Trainings: ${res.exerciseSessionsStored}), aber 0 Schritt-Tage für die gewählte Quelle gefunden. Prüfe oben den Schritte-Quellenfilter oder ob ${selectedTracker.label} in Health Connect schreibt.`
+              `${clearPrefix}Sync #${res.batchId}: Keine Schritte- oder Schlafdaten für die gewählte Quelle in Health Connect gefunden (Ernährung: ${res.nutritionDaysCount}, Trainings: ${res.exerciseSessionsStored}). Prüfe unter „Erkannt in Health Connect“, welche App tatsächlich Daten schreibt.`
             );
           } else {
             setNotice(
-              `Health Connect Sync #${res.batchId}: Schritte ${res.stepsDaysCount} Tage · Schlaf ${res.sleepDaysCount} Nächte · Ernährung ${res.nutritionDaysCount} Tage · ${res.exerciseSessionsStored} Trainings (${res.fieldsApplied} Felder aktualisiert).`
+              `${clearPrefix}Health Connect Sync #${res.batchId}: Schritte ${res.stepsDaysCount} Tage · Schlaf ${res.sleepDaysCount} Nächte · Ernährung ${res.nutritionDaysCount} Tage · ${res.exerciseSessionsStored} Trainings (${res.fieldsApplied} Felder aktualisiert).`
             );
           }
           return;
@@ -330,6 +340,9 @@ export function HealthConnectSection({
       }
 
       if (snapshot?.isBrowserPreview) {
+        if (clearOldHcFirst) {
+          await clearHealthConnectTrackerValues();
+        }
         const payload = buildBrowserPreviewHcTestPayload();
         const res = await syncHealthConnectPayload(
           payload,
@@ -600,6 +613,22 @@ export function HealthConnectSection({
             </select>
           </div>
         </div>
+
+        {!snapshot?.isBrowserPreview && effectiveStatusCode === 'ready' && (
+          <p className="border-t border-[var(--color-divider)] pt-2 text-[11px] leading-relaxed text-ink-muted">
+            <strong className="text-ink-secondary">
+              Erkannt in Health Connect (30 T.):
+            </strong>{' '}
+            Schritte:{' '}
+            {detectedSources.stepsSources.length > 0
+              ? detectedSources.stepsSources.map((s) => s.label).join(', ')
+              : 'keine'}
+            {' · '}Schlaf:{' '}
+            {detectedSources.sleepSources.length > 0
+              ? detectedSources.sleepSources.map((s) => s.label).join(', ')
+              : 'keine'}
+          </p>
+        )}
       </div>
 
       {/* ===== STATUS-ANZEIGE ===== */}
@@ -729,7 +758,7 @@ export function HealthConnectSection({
         <button
           type="button"
           disabled={syncing}
-          onClick={() => void handleSyncNow()}
+          onClick={() => void handleSyncNow(false)}
           className="flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-accent px-4 text-sm font-bold text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform active:scale-[0.98] disabled:opacity-60"
         >
           <RefreshCw
@@ -747,6 +776,18 @@ export function HealthConnectSection({
                   : 'Jetzt synchronisieren'}
           </span>
         </button>
+
+        {effectiveStatusCode === 'ready' && (
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncNow(true)}
+            className="flex min-h-[var(--spacing-touch)] w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-elevated px-3 text-xs font-semibold text-ink-secondary hover:border-[var(--color-accent-border)] hover:text-ink disabled:opacity-60"
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>Alte HC-Werte bereinigen &amp; mit Filter neu laden</span>
+          </button>
+        )}
 
         <button
           type="button"

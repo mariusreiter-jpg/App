@@ -187,6 +187,7 @@ class HealthConnectWebBridge(
             "com.sec.android.app.shealth" -> "Samsung Health"
             "fi.polar.polarflow" -> "Polar Flow"
             "com.fitbit.FitbitMobile" -> "Fitbit"
+            "nl.appyhapps.healthsync" -> "Health Sync"
             "com.fddb", "de.fddb.extender", "info.fddb.fddbmobile" -> "FDDB"
             else -> null
         }
@@ -362,11 +363,25 @@ class HealthConnectWebBridge(
                             sleepOriginFilter,
                         )
                         for (r in records) {
+                            val stagesArr = JSONArray()
+                            for (st in r.stages) {
+                                stagesArr.put(
+                                    JSONObject().apply {
+                                        put("startTimeIso", st.startTime.toString())
+                                        put("endTimeIso", st.endTime.toString())
+                                        put("stage", mapSleepStage(st.stage))
+                                    }
+                                )
+                            }
                             sleepArray.put(
                                 JSONObject().apply {
                                     put("id", r.metadata.id)
                                     put("startTimeIso", r.startTime.toString())
                                     put("endTimeIso", r.endTime.toString())
+                                    put("sourceApp", r.metadata.dataOrigin.packageName)
+                                    if (stagesArr.length() > 0) {
+                                        put("stages", stagesArr)
+                                    }
                                 }
                             )
                         }
@@ -507,6 +522,19 @@ class HealthConnectWebBridge(
                     put("hrvRecords", hrvArray)
                 }.toString()
             }.getOrDefault("")
+        }
+    }
+
+    private fun mapSleepStage(stage: Int): String {
+        return when (stage) {
+            SleepSessionRecord.STAGE_TYPE_AWAKE,
+            SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED -> "awake"
+            SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> "out_of_bed"
+            SleepSessionRecord.STAGE_TYPE_SLEEPING -> "sleeping"
+            SleepSessionRecord.STAGE_TYPE_LIGHT -> "light"
+            SleepSessionRecord.STAGE_TYPE_DEEP -> "deep"
+            SleepSessionRecord.STAGE_TYPE_REM -> "rem"
+            else -> "unknown"
         }
     }
 

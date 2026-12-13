@@ -9,6 +9,7 @@ import initSqlJs from 'sql.js';
 import { SCHEMA_LATEST_SQL } from '../db/schema';
 import { seedDatabaseIfEmpty } from '../db/seed';
 import {
+  applyAutomaticFieldUpdatesSync,
   readDailyLogSync,
   resetFieldToAutomaticSync,
   saveManualDailyPatchSync,
@@ -19,6 +20,7 @@ import {
   type RawHealthConnectPayload,
 } from './healthConnectTypes';
 import {
+  clearHealthConnectTrackerValuesSync,
   readCardioExerciseTypesSync,
   readLastHealthConnectSyncSync,
   saveCardioExerciseTypesSync,
@@ -233,7 +235,100 @@ async function runTests() {
   assert.equal(lastSync.lastSyncedAtIso, '2026-05-16T08:15:00+02:00');
   assert.ok(lastSync.lastSyncSummaryNote?.includes('1 Tage synchronisiert'));
 
-  // 7. Fremdschlüssel-Integrität prüfen
+  // 7. Segmentierter Schlaf (z. B. Garmin / Google Fit mit 10–40-Min.-Einzelblöcken + Mitternachtsübergang + Wachphasen)
+  const segmentedPayload: RawHealthConnectPayload = {
+    syncedAtIso: '2026-11-28T08:00:00+01:00',
+    timeZone: 'Europe/Berlin',
+    steps: [],
+    exerciseSessions: [],
+    sleepSessions: [
+      // Vor Mitternacht (23:20–23:55 = 35 min)
+      {
+        id: 'seg-1',
+        sourceApp: 'com.garmin.android.apps.connectmobile',
+        startTimeIso: '2026-11-27T23:20:00+01:00',
+        endTimeIso: '2026-11-27T23:55:00+01:00',
+      },
+      // Reiner Wachblock (23:55–00:05 = 10 min awake -> darf nicht als Schlaf zählen)
+      {
+        id: 'seg-awake',
+        sourceApp: 'com.garmin.android.apps.connectmobile',
+        startTimeIso: '2026-11-27T23:55:00+01:00',
+        endTimeIso: '2026-11-28T00:05:00+01:00',
+        stages: [
+          {
+            startTimeIso: '2026-11-27T23:55:00+01:00',
+            endTimeIso: '2026-11-28T00:05:00+01:00',
+            stage: 'awake',
+          },
+        ],
+      },
+      // Nach Mitternacht (00:05–03:25 = 200 min, 03:40–07:00 = 200 min -> gesamt 35 + 200 + 200 = 435 min)
+      {
+        id: 'seg-2',
+        sourceApp: 'com.garmin.android.apps.connectmobile',
+        startTimeIso: '2026-11-28T00:05:00+01:00',
+        endTimeIso: '2026-11-28T03:25:00+01:00',
+      },
+      {
+        id: 'seg-3',
+        sourceApp: 'com.garmin.android.apps.connectmobile',
+        startTimeIso: '2026-11-28T03:40:00+01:00',
+        endTimeIso: '2026-11-28T07:00:00+01:00',
+      },
+      // Isoliertes 15-Min.-Fragment an anderem Tag -> muss verworfen werden (< 60 Min.)
+      {
+        id: 'seg-noise',
+        sourceApp: 'com.google.android.apps.fitness',
+        startTimeIso: '2026-11-26T14:00:00+01:00',
+        endTimeIso: '2026-11-26T14:15:00+01:00',
+      },
+    ],
+  };
+  const segAgg = aggregateHealthConnectRecords(
+    segmentedPayload,
+    new Set(DEFAULT_CARDIO_EXERCISE_TYPES)
+  );
+  assert.equal(segAgg.days.length, 1, 'Nur die zusammengesetzte Nacht am 28.11., kein 35-Min.-Geist am 27.11. und kein 15-Min.-Rauschen am 26.11.');
+  assert.equal(segAgg.days[0].logDate, '2026-11-28');
+  assert.equal(segAgg.days[0].sleepDurationMinutes, 435, '35 + 200 + 200 = 435 Min. (ohne 10-Min.-Wachphase)');
+  assert.equal(segAgg.days[0].bedtime, '23:20');
+  assert.equal(segAgg.days[0].waketime, '07:00');
+
+  // 8. Auto-Bereinigung alter kaputter HC-Schlaffragmente (< 60 Min.) + Reset schützt Manuell & Xiaomi-CSV
+  applyAutomaticFieldUpdatesSync(db, '2026-11-25', 'health_connect', {
+    sleep_duration_minutes: 10,
+    bedtime: '02:00',
+    waketime: '02:10',
+  });
+  applyAutomaticFieldUpdatesSync(db, '2026-12-05', 'xiaomi_csv', {
+    sleep_duration_minutes: 579,
+    steps: 17457,
+  });
+  syncHealthConnectPayloadSync(db, segmentedPayload, 'HC Segment-Test');
+  assert.equal(
+    readDailyLogSync(db, '2026-11-25').sleepDurationMinutes,
+    null,
+    'Altes kaputtes 10-Min.-HC-Fragment muss automatisch bereinigt werden'
+  );
+  assert.equal(
+    readDailyLogSync(db, '2026-11-28').sleepDurationMinutes,
+    435
+  );
+  assert.equal(
+    readDailyLogSync(db, '2026-12-05').sleepDurationMinutes,
+    579,
+    'Xiaomi-CSV-Nacht muss unangetastet bleiben'
+  );
+
+  // HC-Reset entfernt nur health_connect-Tracker-Werte, niemals xiaomi_csv oder manual
+  clearHealthConnectTrackerValuesSync(db);
+  assert.equal(readDailyLogSync(db, '2026-11-28').sleepDurationMinutes, null);
+  assert.equal(readDailyLogSync(db, '2026-12-05').sleepDurationMinutes, 579);
+  assert.equal(readDailyLogSync(db, '2026-12-05').steps, 17457);
+  assert.equal(readDailyLogSync(db, '2026-05-16').cardioMinutes, 99);
+
+  // 9. Fremdschlüssel-Integrität prüfen
   const fkCheck = db.exec('PRAGMA foreign_key_check;');
   assert.equal(fkCheck.length, 0, 'Keine Fremdschlüssel-Verletzungen');
 
