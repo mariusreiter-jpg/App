@@ -51,7 +51,7 @@ class PermissionsRationaleActivity : ComponentActivity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "Eisen & Biofeedback · 100 % lokal & offline"
+            text = "Train & Thrive · 100 % lokal & offline"
             setTextColor(Color.parseColor("#A1A1AA"))
             textSize = 13f
             setPadding(0, 6.dp(), 0, 18.dp())

@@ -8,17 +8,13 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  ArrowDown,
   ArrowRight,
-  ArrowUp,
-  ArrowUpDown,
-  Check,
+  ChevronDown,
   Clock,
   Dumbbell,
   GripVertical,
   Minus,
   Plus,
-  RotateCcw,
   Sparkles,
 } from 'lucide-react';
 import { AppCard } from '../../components/AppCard';
@@ -84,6 +80,36 @@ const SECTION_LABELS: Record<DailySectionId, string> = {
 };
 
 const SECTION_ORDER_STORAGE_KEY = 'eisen_daily_section_order_v1';
+const SECTION_COLLAPSED_STORAGE_KEY = 'train_thrive_daily_collapsed_v1';
+
+function readStoredCollapsedSections(): Set<DailySectionId> {
+  try {
+    const raw = localStorage.getItem(SECTION_COLLAPSED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    const validSet = new Set<DailySectionId>(DEFAULT_SECTION_ORDER);
+    return new Set(
+      parsed.filter(
+        (id): id is DailySectionId =>
+          typeof id === 'string' && validSet.has(id as DailySectionId)
+      )
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsedSections(collapsed: Set<DailySectionId>): void {
+  try {
+    localStorage.setItem(
+      SECTION_COLLAPSED_STORAGE_KEY,
+      JSON.stringify(Array.from(collapsed))
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readStoredSectionOrder(): DailySectionId[] {
   try {
@@ -150,15 +176,28 @@ export function DailyTrackerView({
   const [sectionOrder, setSectionOrder] = useState<DailySectionId[]>(() =>
     readStoredSectionOrder()
   );
-  const [reorderMode, setReorderMode] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<
+    Set<DailySectionId>
+  >(() => readStoredCollapsedSections());
 
-  // Live-Finger-Tracking für Drag & Drop im Sortiermodus (offsetTop + window-Listener)
+  const toggleSectionCollapsed = useCallback((secId: DailySectionId) => {
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(secId)) next.delete(secId);
+      else next.add(secId);
+      saveCollapsedSections(next);
+      return next;
+    });
+  }, []);
+
+  // Direktes Live-Finger-Tracking an jeder Sektions-Karte (ohne extra Reihenfolge-Modus)
   const [draggingSection, setDraggingSection] = useState<DailySectionId | null>(
     null
   );
   const [dragOffsetY, setDragOffsetY] = useState<number>(0);
   const draggingSectionRef = useRef<DailySectionId | null>(null);
-  const grabOffsetYRef = useRef<number>(0);
+  const lastDroppedRef = useRef<DailySectionId | null>(null);
+  const grabOffsetYRef = useRef<number>(24);
   const pointerYRef = useRef<number>(0);
   const reorderListRef = useRef<HTMLDivElement | null>(null);
   const reorderRowRefs = useRef<Map<DailySectionId, HTMLDivElement>>(new Map());
@@ -225,20 +264,6 @@ export function DailyTrackerView({
     );
   }, [log]);
 
-  const updateOrder = (next: DailySectionId[]) => {
-    setSectionOrder(next);
-    saveSectionOrder(next);
-  };
-
-  const moveSection = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= sectionOrder.length) return;
-    const copy = [...sectionOrder];
-    const [item] = copy.splice(index, 1);
-    copy.splice(target, 0, item);
-    updateOrder(copy);
-  };
-
   const syncSectionDragOffset = useCallback(
     (id: DailySectionId, pointerY: number) => {
       const listEl = reorderListRef.current;
@@ -247,9 +272,9 @@ export function DailyTrackerView({
       const listTop = listEl.getBoundingClientRect().top;
       const naturalTop = listTop + rowEl.offsetTop;
       const rawOffset = pointerY - grabOffsetYRef.current - naturalTop;
-      const minOffset = -rowEl.offsetTop - 20;
+      const minOffset = -rowEl.offsetTop - 28;
       const maxOffset =
-        listEl.offsetHeight - rowEl.offsetTop - rowEl.offsetHeight + 20;
+        listEl.offsetHeight - rowEl.offsetTop - rowEl.offsetHeight + 28;
       const clamped = Math.max(minOffset, Math.min(maxOffset, rawOffset));
       setDragOffsetY(clamped);
     },
@@ -262,14 +287,7 @@ export function DailyTrackerView({
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    const listEl = reorderListRef.current;
-    const rowEl = reorderRowRefs.current.get(id);
-    if (listEl && rowEl) {
-      const naturalTop = listEl.getBoundingClientRect().top + rowEl.offsetTop;
-      grabOffsetYRef.current = e.clientY - naturalTop;
-    } else {
-      grabOffsetYRef.current = 24;
-    }
+    grabOffsetYRef.current = 24;
     pointerYRef.current = e.clientY;
     draggingSectionRef.current = id;
     setDraggingSection(id);
@@ -329,7 +347,9 @@ export function DailyTrackerView({
     };
 
     const handleWindowEnd = () => {
+      const droppedId = draggingSectionRef.current;
       draggingSectionRef.current = null;
+      lastDroppedRef.current = droppedId;
       setDraggingSection(null);
       setDragOffsetY(0);
     };
@@ -346,10 +366,19 @@ export function DailyTrackerView({
     };
   }, [draggingSection, syncSectionDragOffset]);
 
-  // Nach jedem Listen-Tausch vor dem Paint nahtlos am Finger halten (kein Sprung!)
+  // Nach dem Einklappen / nach jedem Listen-Tausch vor dem Paint nahtlos am Finger halten
   useLayoutEffect(() => {
-    if (!draggingSection) return;
-    syncSectionDragOffset(draggingSection, pointerYRef.current);
+    if (draggingSection) {
+      syncSectionDragOffset(draggingSection, pointerYRef.current);
+      return;
+    }
+    if (lastDroppedRef.current) {
+      const el = reorderRowRefs.current.get(lastDroppedRef.current);
+      lastDroppedRef.current = null;
+      if (el) {
+        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    }
   }, [sectionOrder, draggingSection, syncSectionDragOffset]);
 
   const commitWeight = async () => {
@@ -409,17 +438,151 @@ export function DailyTrackerView({
   const activeDayChoice =
     selectedRotationDayLabel ?? rotationDays[0]?.label ?? 'PUSH A';
 
-  const sectionsMap: Record<DailySectionId, ReactNode> = {
-    weight: (
-      <AppCard key="weight" className="p-2.5 sm:p-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-ink-secondary">
-            Körpergewicht (kg)
-          </span>
-          <FieldSourceControl source={log.fieldSources.bodyweight_kg} />
+  const renderDragGrip = (secId: DailySectionId) => (
+    <button
+      type="button"
+      onPointerDown={(e) => handleSectionDragStart(secId, e)}
+      aria-label={`${SECTION_LABELS[secId]} verschieben`}
+      className="flex h-7 w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-[6px] text-ink-muted/75 transition-colors hover:bg-white/[0.06] hover:text-white active:cursor-grabbing active:bg-accent/25 active:text-accent"
+    >
+      <GripVertical size={15} />
+    </button>
+  );
+
+  const getCollapsedSummary = (secId: DailySectionId): string | null => {
+    switch (secId) {
+      case 'weight':
+        return log.bodyweightKg !== null
+          ? `${formatWeightDe(log.bodyweightKg)} kg`
+          : null;
+      case 'nutrition':
+        return log.caloriesKcal !== null
+          ? `${log.caloriesKcal.toLocaleString('de-DE')} kcal`
+          : null;
+      case 'activity':
+        if (log.steps !== null) {
+          return `${log.steps.toLocaleString('de-DE')} Schr.`;
+        }
+        return log.cardioMinutes !== null ? `${log.cardioMinutes} min` : null;
+      case 'sleep':
+        return log.sleepDurationMinutes !== null
+          ? formatDurationMinutesHhMm(log.sleepDurationMinutes)
+          : null;
+      case 'biofeedback': {
+        const scores = [
+          log.energyScore,
+          log.moodScore,
+          log.recoveryScore,
+        ].filter((v): v is number => v !== null);
+        if (scores.length > 0) {
+          const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
+          return `Ø ${formatDecimalDe(avg, 1)}/5`;
+        }
+        if (log.stressScore !== null) {
+          return `Stress ${log.stressScore}/5`;
+        }
+        return log.soreness ? `Kater: ${log.soreness}` : null;
+      }
+      case 'biometry': {
+        const parts: string[] = [];
+        if (log.restingHrBpm !== null) parts.push(`${log.restingHrBpm} bpm`);
+        if (log.hrvMs !== null) parts.push(`${Math.round(log.hrvMs)} ms`);
+        if (parts.length < 2 && log.bpSystolic !== null && log.bpDiastolic !== null) {
+          parts.push(`${log.bpSystolic}/${log.bpDiastolic}`);
+        }
+        return parts.length > 0 ? parts.slice(0, 2).join(' · ') : null;
+      }
+      case 'training':
+        return activeDayChoice;
+      default:
+        return null;
+    }
+  };
+
+  const renderSectionHeader = (
+    secId: DailySectionId,
+    title: string,
+    options?: {
+      subtitle?: string;
+      rightSlot?: ReactNode;
+      compactTitle?: boolean;
+    }
+  ) => {
+    const isCollapsed = collapsedSections.has(secId);
+    const summary = isCollapsed ? getCollapsedSummary(secId) : null;
+    return (
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          {renderDragGrip(secId)}
+          <button
+            type="button"
+            onClick={() => toggleSectionCollapsed(secId)}
+            aria-expanded={!isCollapsed}
+            className="min-w-0 flex-1 py-0.5 text-left"
+          >
+            <h2
+              className={`truncate ${
+                options?.compactTitle
+                  ? 'text-xs font-semibold text-ink-secondary'
+                  : 'text-sm font-semibold text-ink'
+              }`}
+            >
+              {title}
+            </h2>
+            {!isCollapsed && options?.subtitle && (
+              <p className="truncate text-[11px] text-ink-muted">
+                {options.subtitle}
+              </p>
+            )}
+          </button>
         </div>
 
-        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-surface-elevated px-2.5 py-1 shadow-[var(--shadow-accent-ring)]">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isCollapsed ? (
+            summary && (
+              <span className="max-w-[125px] truncate font-mono text-[11px] font-semibold text-ink-secondary tabular-nums">
+                {summary}
+              </span>
+            )
+          ) : (
+            options?.rightSlot
+          )}
+          <button
+            type="button"
+            onClick={() => toggleSectionCollapsed(secId)}
+            aria-label={
+              isCollapsed ? `${title} ausklappen` : `${title} einklappen`
+            }
+            aria-expanded={!isCollapsed}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-ink-muted transition-colors hover:bg-white/[0.06] hover:text-white"
+          >
+            <ChevronDown
+              size={15}
+              className={`transition-transform duration-150 ${
+                isCollapsed ? '-rotate-90' : ''
+              }`}
+            />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const sectionsMap: Record<DailySectionId, ReactNode> = {
+    weight: (
+      <AppCard
+        className={
+          collapsedSections.has('weight') ? 'px-2.5 py-2 sm:px-3' : 'p-2.5 sm:p-3'
+        }
+      >
+        {renderSectionHeader('weight', 'Körpergewicht (kg)', {
+          compactTitle: true,
+          rightSlot: <FieldSourceControl source={log.fieldSources.bodyweight_kg} />,
+        })}
+
+        {!collapsedSections.has('weight') && (
+          <>
+            <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-surface-elevated px-2.5 py-1 shadow-[var(--shadow-accent-ring)]">
           <div className="flex min-w-0 flex-1 items-baseline gap-1">
             <input
               type="text"
@@ -482,24 +645,29 @@ export function DailyTrackerView({
               className="min-h-[36px] rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2 font-mono text-xs font-semibold text-ink tabular-nums focus:border-[var(--color-accent-border)] focus:outline-none sm:text-sm"
             />
           </div>
-        </div>
+            </div>
+          </>
+        )}
       </AppCard>
     ),
 
     nutrition: (
-      <AppCard key="nutrition" className="p-2.5 sm:p-3">
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-ink">Ernährung</h2>
-            <p className="truncate text-[11px] text-ink-muted">
-              Tatsächlich gegessen · Health Connect oder manuell
-            </p>
-          </div>
-          <FieldSourceControl source={log.fieldSources.hunger_score} />
-        </div>
+      <AppCard
+        className={
+          collapsedSections.has('nutrition')
+            ? 'px-2.5 py-2 sm:px-3'
+            : 'p-2.5 sm:p-3'
+        }
+      >
+        {renderSectionHeader('nutrition', 'Ernährung', {
+          subtitle: 'Tatsächlich gegessen · Health Connect oder manuell',
+          rightSlot: <FieldSourceControl source={log.fieldSources.hunger_score} />,
+        })}
 
-        {/* Gegessene Kalorien & Makronährstoffe */}
-        <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
+        {!collapsedSections.has('nutrition') && (
+          <>
+            {/* Gegessene Kalorien & Makronährstoffe */}
+            <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
           {/* Gegessene Kalorien */}
           <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
@@ -735,15 +903,25 @@ export function DailyTrackerView({
               className="min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2.5 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none sm:text-sm"
             />
           </div>
-        </div>
+            </div>
+          </>
+        )}
       </AppCard>
     ),
 
     activity: (
-      <AppCard key="activity" className="p-2.5 sm:p-3">
-        <h2 className="text-sm font-semibold text-ink">Aktivität</h2>
+      <AppCard
+        className={
+          collapsedSections.has('activity')
+            ? 'px-2.5 py-2 sm:px-3'
+            : 'p-2.5 sm:p-3'
+        }
+      >
+        {renderSectionHeader('activity', 'Aktivität')}
 
-        <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
+        {!collapsedSections.has('activity') && (
+          <>
+            <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
           {/* Schritte */}
           <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
@@ -898,16 +1076,24 @@ export function DailyTrackerView({
               Noch kein Workout an diesem Tag geloggt.
             </p>
           )}
-        </div>
+            </div>
+          </>
+        )}
       </AppCard>
     ),
 
     sleep: (
-      <AppCard key="sleep" className="p-2.5 sm:p-3">
-        <h2 className="text-sm font-semibold text-ink">Schlaf</h2>
+      <AppCard
+        className={
+          collapsedSections.has('sleep') ? 'px-2.5 py-2 sm:px-3' : 'p-2.5 sm:p-3'
+        }
+      >
+        {renderSectionHeader('sleep', 'Schlaf')}
 
-        {/* Schlafdauer */}
-        <div className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
+        {!collapsedSections.has('sleep') && (
+          <>
+            {/* Schlafdauer */}
+            <div className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-ink-secondary">
               Schlafdauer (Std : Min)
@@ -1039,18 +1225,27 @@ export function DailyTrackerView({
             styleMode="numbers"
             density="compact"
           />
-        </div>
+            </div>
+          </>
+        )}
       </AppCard>
     ),
 
     biofeedback: (
-      <AppCard key="biofeedback" className="p-2.5 sm:p-3">
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-ink">Biofeedback</h2>
-          <SourceIcon source="manual" showLabel />
-        </div>
+      <AppCard
+        className={
+          collapsedSections.has('biofeedback')
+            ? 'px-2.5 py-2 sm:px-3'
+            : 'p-2.5 sm:p-3'
+        }
+      >
+        {renderSectionHeader('biofeedback', 'Biofeedback', {
+          rightSlot: <SourceIcon source="manual" showLabel />,
+        })}
 
-        <div className="divide-y divide-[var(--color-divider)]">
+        {!collapsedSections.has('biofeedback') && (
+          <>
+            <div className="mt-1 divide-y divide-[var(--color-divider)]">
           <ScoreSelector
             label="Energie"
             value={log.energyScore}
@@ -1121,15 +1316,25 @@ export function DailyTrackerView({
               );
             })}
           </div>
-        </div>
+            </div>
+          </>
+        )}
       </AppCard>
     ),
 
     biometry: (
-      <AppCard key="biometry" className="p-2.5 sm:p-3">
-        <h2 className="text-sm font-semibold text-ink">Biometrie</h2>
+      <AppCard
+        className={
+          collapsedSections.has('biometry')
+            ? 'px-2.5 py-2 sm:px-3'
+            : 'p-2.5 sm:p-3'
+        }
+      >
+        {renderSectionHeader('biometry', 'Biometrie')}
 
-        <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
+        {!collapsedSections.has('biometry') && (
+          <>
+            <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
           {/* Ruhepuls */}
           <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
@@ -1285,177 +1490,133 @@ export function DailyTrackerView({
               </span>
             </div>
           </div>
-        </div>
+            </div>
+          </>
+        )}
       </AppCard>
     ),
 
     training:
       rotationDays.length > 0 ? (
-        <AppCard key="training" className="p-2.5 sm:p-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-ink">
-              Trainingstag starten
-            </h2>
-            <span className="text-[11px] text-ink-muted">Freie Auswahl</span>
-          </div>
+        <AppCard
+          className={
+            collapsedSections.has('training')
+              ? 'px-2.5 py-2 sm:px-3'
+              : 'p-2.5 sm:p-3'
+          }
+        >
+          {renderSectionHeader('training', 'Trainingstag starten', {
+            rightSlot: (
+              <span className="shrink-0 text-[11px] text-ink-muted">
+                Freie Auswahl
+              </span>
+            ),
+          })}
 
-          <div className="mt-2 grid grid-cols-3 gap-1.5">
-            {rotationDays.map((day) => {
-              const active = day.label === activeDayChoice;
-              return (
-                <button
-                  key={day.id}
-                  type="button"
-                  onClick={() => onSelectRotationDayLabel(day.label)}
-                  className={`min-h-[40px] truncate rounded-[var(--radius-sm)] border px-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
-                    active
-                      ? 'border-[var(--color-accent-border)] bg-accent-soft text-ink shadow-[var(--shadow-accent-ring)]'
-                      : 'border-hairline bg-surface-elevated text-ink-secondary hover:text-ink'
-                  }`}
-                >
-                  {day.label}
-                </button>
-              );
-            })}
-          </div>
+          {!collapsedSections.has('training') && (
+            <>
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                {rotationDays.map((day) => {
+                  const active = day.label === activeDayChoice;
+                  return (
+                    <button
+                      key={day.id}
+                      type="button"
+                      onClick={() => onSelectRotationDayLabel(day.label)}
+                      className={`min-h-[40px] truncate rounded-[var(--radius-sm)] border px-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                        active
+                          ? 'border-[var(--color-accent-border)] bg-accent-soft text-ink shadow-[var(--shadow-accent-ring)]'
+                          : 'border-hairline bg-surface-elevated text-ink-secondary hover:text-ink'
+                      }`}
+                    >
+                      {day.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-          <button
-            type="button"
-            onClick={onStartWorkout}
-            className="relative mt-2.5 flex min-h-[46px] w-full items-center justify-center rounded-[var(--radius-control)] bg-accent px-10 text-sm font-bold tracking-wide text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          >
-            <span className="truncate whitespace-nowrap">
-              {activeDayChoice} öffnen
-            </span>
-            <ArrowRight
-              size={17}
-              strokeWidth={2.5}
-              className="absolute right-3.5 shrink-0"
-            />
-          </button>
+              <button
+                type="button"
+                onClick={onStartWorkout}
+                className="relative mt-2.5 flex min-h-[46px] w-full items-center justify-center rounded-[var(--radius-control)] bg-accent px-10 text-sm font-bold tracking-wide text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                <span className="truncate whitespace-nowrap">
+                  {activeDayChoice} öffnen
+                </span>
+                <ArrowRight
+                  size={17}
+                  strokeWidth={2.5}
+                  className="absolute right-3.5 shrink-0"
+                />
+              </button>
+            </>
+          )}
         </AppCard>
       ) : null,
   };
 
+  const visibleOrder = sectionOrder.filter(
+    (secId) => secId !== 'training' || rotationDays.length > 0
+  );
+
   return (
-    <div className="flex flex-col gap-2.5">
-      {/* Kompakter Reihenfolge-Umschalter */}
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <span className="text-[11px] font-medium text-ink-muted">
-          {reorderMode
-            ? 'Bereiche ziehen oder mit Pfeilen ordnen'
-            : 'Tagesbereiche'}
-        </span>
-        <div className="flex items-center gap-1.5">
-          {reorderMode && (
-            <button
-              type="button"
-              onClick={() => updateOrder([...DEFAULT_SECTION_ORDER])}
-              className="inline-flex min-h-[30px] items-center gap-1 rounded-[8px] border border-hairline bg-surface px-2 text-[11px] font-semibold text-ink-secondary hover:text-white"
-            >
-              <RotateCcw size={11} aria-hidden="true" />
-              <span>Standard</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setReorderMode((v) => !v)}
-            className={`inline-flex min-h-[30px] items-center gap-1 rounded-[8px] border px-2.5 text-[11px] font-semibold transition-colors ${
-              reorderMode
-                ? 'border-[var(--color-accent-border)] bg-accent text-white'
-                : 'border-hairline bg-surface text-ink-secondary hover:text-white'
-            }`}
+    <div
+      ref={reorderListRef}
+      className={`relative flex flex-col ${
+        draggingSection ? 'gap-2 touch-none select-none' : 'gap-2.5'
+      }`}
+    >
+      {visibleOrder.map((secId, idx) => {
+        const isDragging = draggingSection === secId;
+        const compactForDrag = draggingSection !== null;
+
+        return (
+          <div
+            key={secId}
+            ref={(el) => {
+              if (el) reorderRowRefs.current.set(secId, el);
+              else reorderRowRefs.current.delete(secId);
+            }}
+            style={
+              isDragging
+                ? {
+                    transform: `translate3d(0, ${dragOffsetY}px, 0) scale(1.02)`,
+                    zIndex: 35,
+                  }
+                : undefined
+            }
+            className={
+              compactForDrag
+                ? `relative flex min-h-[48px] items-center justify-between gap-2 rounded-[14px] border px-3 py-2.5 ${
+                    isDragging
+                      ? 'border-accent bg-surface-elevated shadow-[0_16px_40px_rgba(0,0,0,0.88)] ring-2 ring-accent/80'
+                      : 'border-dashed border-white/15 bg-surface/80 opacity-85 transition-transform duration-150'
+                  }`
+                : 'relative'
+            }
           >
-            {reorderMode ? (
-              <>
-                <Check size={12} aria-hidden="true" />
-                <span>Fertig</span>
-              </>
-            ) : (
-              <>
-                <ArrowUpDown size={12} aria-hidden="true" />
-                <span>Reihenfolge</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {reorderMode ? (
-        <div
-          ref={reorderListRef}
-          className={`relative flex flex-col gap-2 ${
-            draggingSection ? 'touch-none' : ''
-          }`}
-        >
-          {sectionOrder.map((secId, idx) => {
-            if (secId === 'training' && rotationDays.length === 0) return null;
-            const isDragging = draggingSection === secId;
-            return (
-              <div
-                key={secId}
-                ref={(el) => {
-                  if (el) reorderRowRefs.current.set(secId, el);
-                  else reorderRowRefs.current.delete(secId);
-                }}
-                style={
-                  isDragging
-                    ? {
-                        transform: `translate3d(0, ${dragOffsetY}px, 0) scale(1.02)`,
-                        zIndex: 30,
-                      }
-                    : undefined
-                }
-                className={`relative flex items-center justify-between gap-2 rounded-[14px] border px-2.5 py-2 select-none ${
-                  isDragging
-                    ? 'border-accent bg-surface-elevated shadow-[0_14px_34px_rgba(0,0,0,0.85)] ring-2 ring-accent/70'
-                    : 'border-hairline bg-surface transition-transform duration-150'
-                }`}
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <button
-                    type="button"
-                    onPointerDown={(e) => handleSectionDragStart(secId, e)}
-                    aria-label={`${SECTION_LABELS[secId]} ziehen`}
-                    className="flex h-9 w-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-[8px] bg-white/[0.06] text-ink-secondary active:cursor-grabbing active:bg-accent/25 active:text-accent"
-                  >
-                    <GripVertical size={16} />
-                  </button>
-                  <span className="w-5 shrink-0 font-mono text-xs font-bold text-accent tabular-nums">
-                    {idx + 1}.
-                  </span>
-                  <span className="truncate text-sm font-semibold text-white">
-                    {SECTION_LABELS[secId]}
-                  </span>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={() => moveSection(idx, -1)}
-                    aria-label={`${SECTION_LABELS[secId]} nach oben`}
-                    className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-hairline bg-surface-elevated text-ink disabled:opacity-25"
-                  >
-                    <ArrowUp size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === sectionOrder.length - 1}
-                    onClick={() => moveSection(idx, 1)}
-                    aria-label={`${SECTION_LABELS[secId]} nach unten`}
-                    className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-hairline bg-surface-elevated text-ink disabled:opacity-25"
-                  >
-                    <ArrowDown size={15} />
-                  </button>
-                </div>
+            {compactForDrag ? (
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span
+                  className={`flex h-7 w-6 shrink-0 items-center justify-center rounded-[6px] ${
+                    isDragging ? 'bg-accent text-white' : 'text-ink-muted'
+                  }`}
+                >
+                  <GripVertical size={15} />
+                </span>
+                <span className="w-5 shrink-0 font-mono text-xs font-bold text-accent tabular-nums">
+                  {idx + 1}.
+                </span>
+                <span className="truncate text-sm font-semibold text-white">
+                  {SECTION_LABELS[secId]}
+                </span>
               </div>
-            );
-          })}
-        </div>
-      ) : (
-        sectionOrder.map((secId) => sectionsMap[secId])
-      )}
+            ) : (
+              sectionsMap[secId]
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

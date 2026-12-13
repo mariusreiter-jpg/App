@@ -3,9 +3,12 @@ import {
   Activity,
   ChevronLeft,
   ChevronRight,
+  Download,
   Flame,
   Footprints,
+  HardDrive,
   Moon,
+  X,
 } from 'lucide-react';
 import { DailyTrackerView } from './daily/DailyTrackerView';
 import { WeeklyOverviewView } from './daily/WeeklyOverviewView';
@@ -18,12 +21,21 @@ import {
   getDailyLogForDate,
   getDailyTrackerMeta,
   getLatestLoggedBodyweight,
+  getOldestUserDataDateIso,
   getProgramWeekReport,
+  getRollingWeightTrend,
   resetFieldToAutomatic,
   saveManualDailyPatch,
   type DailyManualPatch,
   type DailyTrackerMeta,
+  type RollingWeightTrend,
 } from '../../data/daily/dailyRepository';
+import {
+  exportDatabaseBackup,
+  getBackupReminderStatus,
+  snoozeBackupReminder,
+  type BackupReminderStatus,
+} from '../../data/backup/backupRepository';
 import {
   createEmptyDailyLog,
   type AutoCapableDailyFieldKey,
@@ -44,6 +56,7 @@ import {
 } from '../../data/workout/workoutRepository';
 import type { RotationDayRecord } from '../../data/workout/types';
 import {
+  formatDecimalDe,
   formatDurationMinutesHhMm,
   formatIsoDateDe,
   formatWeekdayLongDe,
@@ -57,6 +70,7 @@ interface HeuteScreenProps {
   onStartWorkout: () => void;
   onOpenVerlauf: () => void;
   onOpenImportSync: () => void;
+  onOpenSettings?: () => void;
   onDataChanged: () => void;
 }
 
@@ -134,6 +148,7 @@ export function HeuteScreen({
   onSelectRotationDayLabel,
   onStartWorkout,
   onOpenImportSync,
+  onOpenSettings,
   onDataChanged,
 }: HeuteScreenProps) {
   const todayIso = getLocalTodayIso();
@@ -167,6 +182,15 @@ export function HeuteScreen({
   );
   const [weekReport, setWeekReport] = useState<ProgramWeekReport | null>(null);
   const [fallbackWeight, setFallbackWeight] = useState<number | null>(null);
+  const [weightTrend, setWeightTrend] = useState<RollingWeightTrend | null>(
+    null
+  );
+  const [backupReminder, setBackupReminder] =
+    useState<BackupReminderStatus | null>(null);
+  const [quickBackupRunning, setQuickBackupRunning] = useState(false);
+  const [quickBackupFeedback, setQuickBackupFeedback] = useState<string | null>(
+    null
+  );
   const [rotationDays, setRotationDays] = useState<RotationDayRecord[]>([]);
   const [hcStatus, setHcStatus] = useState<HealthConnectStatusSnapshot | null>(
     null
@@ -177,12 +201,22 @@ export function HeuteScreen({
   const loadForDate = useCallback(async (targetIso: string) => {
     setError(null);
     try {
-      const [trackerMeta, dayLog, plan, lastWeight, hcSnap] = await Promise.all([
+      const [
+        trackerMeta,
+        dayLog,
+        plan,
+        lastWeight,
+        hcSnap,
+        trend,
+        oldestDataDate,
+      ] = await Promise.all([
         getDailyTrackerMeta(),
         getDailyLogForDate(targetIso),
         getActiveProgramPlan(),
         getLatestLoggedBodyweight(targetIso),
         getHealthConnectStatusSnapshot(),
+        getRollingWeightTrend(targetIso),
+        getOldestUserDataDateIso(),
       ]);
       const report = await getProgramWeekReport(
         targetIso,
@@ -192,6 +226,8 @@ export function HeuteScreen({
       setLog(dayLog);
       setWeekReport(report);
       setFallbackWeight(lastWeight);
+      setWeightTrend(trend);
+      setBackupReminder(getBackupReminderStatus(oldestDataDate));
       setRotationDays(plan.rotationDays);
       setHcStatus(hcSnap);
     } catch (err) {
@@ -214,11 +250,16 @@ export function HeuteScreen({
       try {
         const updated = await saveManualDailyPatch(selectedDateIso, patch);
         setLog(updated);
-        const refreshedWeek = await getProgramWeekReport(
-          selectedDateIso,
-          meta.programStartDate
-        );
+        const [refreshedWeek, refreshedTrend] = await Promise.all([
+          getProgramWeekReport(selectedDateIso, meta.programStartDate),
+          patch.bodyweightKg !== undefined
+            ? getRollingWeightTrend(selectedDateIso)
+            : Promise.resolve(null),
+        ]);
         setWeekReport(refreshedWeek);
+        if (refreshedTrend) {
+          setWeightTrend(refreshedTrend);
+        }
         if (patch.bodyweightKg !== undefined && patch.bodyweightKg !== null) {
           setFallbackWeight(patch.bodyweightKg);
         }
@@ -233,6 +274,43 @@ export function HeuteScreen({
     },
     [meta.programStartDate, onDataChanged, selectedDateIso]
   );
+
+  const handleQuickBackup = useCallback(async () => {
+    setQuickBackupRunning(true);
+    setQuickBackupFeedback(null);
+    try {
+      await exportDatabaseBackup();
+      setBackupReminder((prev) =>
+        prev
+          ? {
+              ...prev,
+              shouldRemind: false,
+              daysSinceLastBackup: 0,
+              neverBackedUp: false,
+              lastBackupIso: new Date().toISOString(),
+            }
+          : null
+      );
+      setQuickBackupFeedback('Lokales Backup erstellt.');
+      window.setTimeout(() => setQuickBackupFeedback(null), 4000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg !== 'Teilen abgebrochen.') {
+        setQuickBackupFeedback(
+          msg || 'Backup konnte nicht gestartet werden.'
+        );
+      }
+    } finally {
+      setQuickBackupRunning(false);
+    }
+  }, []);
+
+  const handleDismissBackupReminder = useCallback(() => {
+    snoozeBackupReminder(3);
+    setBackupReminder((prev) =>
+      prev ? { ...prev, shouldRemind: false } : null
+    );
+  }, []);
 
   const handleResetToAuto = useCallback(
     async (field: AutoCapableDailyFieldKey) => {
@@ -434,6 +512,30 @@ export function HeuteScreen({
                   kg
                 </span>
               </p>
+              {weightTrend && weightTrend.avg7dKg !== null && (
+                <p className="mt-1 flex items-center gap-1 truncate font-mono text-[10px] text-ink-secondary tabular-nums sm:text-[11px]">
+                  <span className="truncate">
+                    7T Ø {formatWeightDe(weightTrend.avg7dKg)}
+                  </span>
+                  {weightTrend.deltaVsPrev7dKg !== null && (
+                    <span
+                      className={`shrink-0 font-semibold ${
+                        weightTrend.deltaVsPrev7dKg < 0
+                          ? 'text-accent-secondary'
+                          : weightTrend.deltaVsPrev7dKg > 0
+                            ? 'text-[#60A5FA]'
+                            : 'text-ink-muted'
+                      }`}
+                    >
+                      {weightTrend.deltaVsPrev7dKg > 0
+                        ? `↑+${formatDecimalDe(weightTrend.deltaVsPrev7dKg, 1)}`
+                        : weightTrend.deltaVsPrev7dKg < 0
+                          ? `↓${formatDecimalDe(weightTrend.deltaVsPrev7dKg, 1)}`
+                          : '→0,0'}
+                    </span>
+                  )}
+                </p>
+              )}
             </div>
 
             <div className="min-w-0 border-l border-white/10 pl-3">
@@ -606,6 +708,69 @@ export function HeuteScreen({
 
       {/* ===== HAUPTINHALT: TAGESANSICHT ODER KALENDERWOCHE MO–SO ===== */}
       <div className="flex flex-col gap-3 px-[var(--spacing-screen-x)] pt-1">
+        {backupReminder?.shouldRemind && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-[16px] border border-amber-400/25 bg-amber-400/[0.07] px-3 py-2"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <HardDrive
+                size={15}
+                className="shrink-0 text-amber-300"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-white">
+                  {backupReminder.neverBackedUp
+                    ? 'Noch kein lokales Backup'
+                    : `Letztes Backup vor ${backupReminder.daysSinceLastBackup} Tagen`}
+                </p>
+                <p className="truncate text-[10px] text-ink-secondary">
+                  Alle Daten liegen lokal auf diesem Gerät.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={quickBackupRunning}
+                onClick={() => void handleQuickBackup()}
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-[9px] bg-accent px-2.5 text-[11px] font-semibold text-white transition-opacity active:opacity-80 disabled:opacity-50"
+              >
+                <Download size={12} aria-hidden="true" />
+                <span>{quickBackupRunning ? 'Sichere…' : 'Sichern'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDismissBackupReminder}
+                aria-label="Backup-Hinweis 3 Tage ausblenden"
+                className="flex h-7 w-7 items-center justify-center rounded-[8px] text-ink-muted transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {quickBackupFeedback && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--color-accent-border)] bg-accent-soft px-3 py-2 text-xs font-medium text-ink"
+          >
+            <span className="truncate">{quickBackupFeedback}</span>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="shrink-0 text-[11px] font-semibold text-accent underline"
+              >
+                Backup
+              </button>
+            )}
+          </div>
+        )}
+
         {error && (
           <div
             role="alert"

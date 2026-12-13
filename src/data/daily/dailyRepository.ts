@@ -23,6 +23,7 @@ import {
 import {
   computeWeeklySummary,
   getProgramWeekWindow,
+  shiftIsoDate,
   type ProgramWeekReport,
 } from './weekAggregator';
 import type { DataSourceType } from '../../ui/components/SourceIcon';
@@ -606,4 +607,80 @@ export async function getLatestLoggedBodyweight(
   );
   const val = res[0]?.values[0]?.[0];
   return val !== null && val !== undefined ? Number(val) : null;
+}
+
+export interface RollingWeightTrend {
+  avg7dKg: number | null;
+  daysLogged7d: number;
+  prevAvg7dKg: number | null;
+  deltaVsPrev7dKg: number | null;
+}
+
+/**
+ * Berechnet den gleitenden 7-Tage-Körpergewichtsschnitt bis inkl. `referenceDateIso`
+ * sowie die Veränderung gegenüber den 7 Tagen davor (glättet Wasserschwankungen).
+ */
+export async function getRollingWeightTrend(
+  referenceDateIso: string
+): Promise<RollingWeightTrend> {
+  const db = await getLocalSqliteDb();
+  const currStart = shiftIsoDate(referenceDateIso, -6);
+  const prevStart = shiftIsoDate(referenceDateIso, -13);
+  const prevEnd = shiftIsoDate(referenceDateIso, -7);
+
+  const currRes = db.exec(
+    `SELECT AVG(bodyweight_kg), COUNT(bodyweight_kg)
+     FROM daily_logs
+     WHERE bodyweight_kg IS NOT NULL
+       AND log_date >= ? AND log_date <= ?`,
+    [currStart, referenceDateIso]
+  );
+  const currAvgRaw = currRes[0]?.values[0]?.[0];
+  const currCount = Number(currRes[0]?.values[0]?.[1] ?? 0);
+  const avg7dKg =
+    currCount > 0 && currAvgRaw !== null && currAvgRaw !== undefined
+      ? Number(Number(currAvgRaw).toFixed(1))
+      : null;
+
+  const prevRes = db.exec(
+    `SELECT AVG(bodyweight_kg), COUNT(bodyweight_kg)
+     FROM daily_logs
+     WHERE bodyweight_kg IS NOT NULL
+       AND log_date >= ? AND log_date <= ?`,
+    [prevStart, prevEnd]
+  );
+  const prevAvgRaw = prevRes[0]?.values[0]?.[0];
+  const prevCount = Number(prevRes[0]?.values[0]?.[1] ?? 0);
+  const prevAvg7dKg =
+    prevCount > 0 && prevAvgRaw !== null && prevAvgRaw !== undefined
+      ? Number(Number(prevAvgRaw).toFixed(1))
+      : null;
+
+  const deltaVsPrev7dKg =
+    avg7dKg !== null && prevAvg7dKg !== null
+      ? Number((avg7dKg - prevAvg7dKg).toFixed(1))
+      : null;
+
+  return {
+    avg7dKg,
+    daysLogged7d: currCount,
+    prevAvg7dKg,
+    deltaVsPrev7dKg,
+  };
+}
+
+/**
+ * Liefert das älteste gespeicherte Tageslog- oder Workout-Datum (für den 14-Tage-Backup-Hinweis).
+ */
+export async function getOldestUserDataDateIso(): Promise<string | null> {
+  const db = await getLocalSqliteDb();
+  const res = db.exec(
+    `SELECT MIN(d) FROM (
+      SELECT MIN(log_date) AS d FROM daily_logs
+      UNION ALL
+      SELECT MIN(workout_date) AS d FROM workouts
+    ) WHERE d IS NOT NULL`
+  );
+  const val = res[0]?.values[0]?.[0];
+  return val ? String(val) : null;
 }

@@ -17,6 +17,130 @@ import { shareViaAndroidNativeBridge } from '../native/androidNativeBridge';
 
 const SQLITE_MAGIC_HEADER = 'SQLite format 3\0';
 
+export const BACKUP_REMINDER_INTERVAL_DAYS = 14;
+const LAST_BACKUP_AT_KEY = 'train_thrive_last_backup_at_v1';
+const BACKUP_REMINDER_ANCHOR_KEY = 'train_thrive_backup_anchor_v1';
+const BACKUP_REMINDER_SNOOZE_UNTIL_KEY = 'train_thrive_backup_snooze_until_v1';
+
+export interface BackupReminderStatus {
+  shouldRemind: boolean;
+  daysSinceLastBackup: number | null;
+  lastBackupIso: string | null;
+  neverBackedUp: boolean;
+}
+
+function readStorageSafe(key: string): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageSafe(key: string, value: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function removeStorageSafe(key: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getLastBackupTimestampIso(): string | null {
+  return readStorageSafe(LAST_BACKUP_AT_KEY);
+}
+
+export function recordBackupCompleted(now: Date = new Date()): void {
+  writeStorageSafe(LAST_BACKUP_AT_KEY, now.toISOString());
+  removeStorageSafe(BACKUP_REMINDER_SNOOZE_UNTIL_KEY);
+}
+
+export function snoozeBackupReminder(
+  days = 3,
+  now: Date = new Date()
+): void {
+  const until = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+  writeStorageSafe(BACKUP_REMINDER_SNOOZE_UNTIL_KEY, until.toISOString());
+}
+
+/**
+ * Prüft lokal, ob der dezente 14-Tage-Backup-Hinweis angezeigt werden soll.
+ * - Nach erfolgreichem Backup erst wieder ab 14 Tagen.
+ * - Falls noch nie ein Backup erstellt wurde: erst ab 14 Tagen seit dem ältesten
+ *   Tageslog/Workout (bzw. dem ersten App-Start), damit neue Nutzer nicht sofort
+ *   am ersten Tag erinnert werden.
+ */
+export function getBackupReminderStatus(
+  oldestUserDataDateIso: string | null,
+  now: Date = new Date()
+): BackupReminderStatus {
+  const lastBackupIso = getLastBackupTimestampIso();
+  const snoozeUntilIso = readStorageSafe(BACKUP_REMINDER_SNOOZE_UNTIL_KEY);
+  const isSnoozed =
+    snoozeUntilIso !== null &&
+    Number.isFinite(Date.parse(snoozeUntilIso)) &&
+    now.getTime() < Date.parse(snoozeUntilIso);
+
+  const msPerDay = 24 * 60 * 60 * 1000;
+
+  if (lastBackupIso && Number.isFinite(Date.parse(lastBackupIso))) {
+    const daysSince = Math.max(
+      0,
+      Math.floor((now.getTime() - Date.parse(lastBackupIso)) / msPerDay)
+    );
+    return {
+      shouldRemind:
+        !isSnoozed && daysSince >= BACKUP_REMINDER_INTERVAL_DAYS,
+      daysSinceLastBackup: daysSince,
+      lastBackupIso,
+      neverBackedUp: false,
+    };
+  }
+
+  // Noch nie ein Backup erstellt: Ankerpunkt bestimmen
+  let anchorMs: number | null = null;
+  if (oldestUserDataDateIso && /^\d{4}-\d{2}-\d{2}$/.test(oldestUserDataDateIso)) {
+    const parsed = Date.parse(`${oldestUserDataDateIso}T00:00:00`);
+    if (Number.isFinite(parsed)) {
+      anchorMs = parsed;
+    }
+  }
+
+  const storedAnchor = readStorageSafe(BACKUP_REMINDER_ANCHOR_KEY);
+  if (storedAnchor && Number.isFinite(Date.parse(storedAnchor))) {
+    const storedMs = Date.parse(storedAnchor);
+    anchorMs = anchorMs !== null ? Math.min(anchorMs, storedMs) : storedMs;
+  } else {
+    writeStorageSafe(BACKUP_REMINDER_ANCHOR_KEY, now.toISOString());
+    if (anchorMs === null) {
+      anchorMs = now.getTime();
+    }
+  }
+
+  const daysWithoutBackup = Math.max(
+    0,
+    Math.floor((now.getTime() - anchorMs) / msPerDay)
+  );
+
+  return {
+    shouldRemind:
+      !isSnoozed && daysWithoutBackup >= BACKUP_REMINDER_INTERVAL_DAYS,
+    daysSinceLastBackup: daysWithoutBackup,
+    lastBackupIso: null,
+    neverBackedUp: true,
+  };
+}
+
 const REQUIRED_TABLES: ReadonlyArray<string> = TABLE_CATALOG.map((t) => t.name);
 
 const REQUIRED_COLUMNS: ReadonlyArray<{ table: string; columns: string[] }> = [
@@ -109,7 +233,7 @@ export function buildBackupFileName(now: Date = new Date()): string {
   const dd = String(now.getDate()).padStart(2, '0');
   const hh = String(now.getHours()).padStart(2, '0');
   const min = String(now.getMinutes()).padStart(2, '0');
-  return `eisen_biofeedback_backup_${yyyy}-${mm}-${dd}_${hh}${min}.db`;
+  return `train_and_thrive_backup_${yyyy}-${mm}-${dd}_${hh}${min}.db`;
 }
 
 function queryScalarInt(db: Database, sql: string): number {
@@ -316,6 +440,7 @@ export async function exportDatabaseBackup(): Promise<{
       folder: 'backups',
     })
   ) {
+    recordBackupCompleted();
     return { fileName, byteLength: bytes.byteLength, delivery: 'share' };
   }
 
@@ -325,6 +450,7 @@ export async function exportDatabaseBackup(): Promise<{
     }
   ).AndroidBackup;
   if (androidBridge?.shareDatabaseBackup?.()) {
+    recordBackupCompleted();
     return { fileName, byteLength: bytes.byteLength, delivery: 'share' };
   }
 
@@ -339,10 +465,11 @@ export async function exportDatabaseBackup(): Promise<{
         navigator.canShare({ files: [file] })
       ) {
         await navigator.share({
-          title: 'Backup · Eisen & Biofeedback',
+          title: 'Backup · Train & Thrive',
           text: 'Lokales SQLite-Backup (z. B. in Google Drive sichern).',
           files: [file],
         });
+        recordBackupCompleted();
         return { fileName, byteLength: bytes.byteLength, delivery: 'share' };
       }
     } catch (err) {
@@ -367,6 +494,7 @@ export async function exportDatabaseBackup(): Promise<{
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
+  recordBackupCompleted();
   return { fileName, byteLength: bytes.byteLength, delivery: 'download' };
 }
 
@@ -377,4 +505,5 @@ export async function restoreValidatedBackup(
   validated: BackupValidationSuccess
 ): Promise<void> {
   await replaceLocalSqliteBytes(validated.bytes);
+  recordBackupCompleted();
 }

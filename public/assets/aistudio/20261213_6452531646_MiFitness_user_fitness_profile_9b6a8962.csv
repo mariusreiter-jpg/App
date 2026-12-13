@@ -1,0 +1,2 @@
+Uid,Vo2Max,MaximalMet,MaxHrm,MinHrm,RecordMaxHrm,DailyCalGoal,DailyStepGoal,InitialWeight,ChildAuth,InitialTime,DailyStandGoal,DailySleepGoal,RegularGoalList
+6452531646,0,0,0,0,"{""hrm"":189,""source"":""auto""}",200,5000,"{""weight"":87,""timestamp"":1650043044}",0,0,0,480,"[{""field"":2,""target"":200},{""field"":1,""target"":5000},{""field"":4,""target"":30}]"

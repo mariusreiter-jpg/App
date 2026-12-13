@@ -1,0 +1,4 @@
+Uid,Did,Module,Key,Value,CreateTime,UpdateTime
+6452531646,xiaomiwear_app,device_setting,healthData,"{""healthdatalist"":[{""type"":""sleep""},{""type"":""heart_rate""},{""type"":""step""},{""type"":""calorie""}]}",1650060005,1650139217
+6452531646,xiaomiwear_app,device_setting,privacy_sensitive,"{""agree_sensitive"":true}",1650042801,1650042801
+6452531646,xiaomiwear_app,device_setting,selectMode,"{""selectMode"":2}",1650042784,1797116376

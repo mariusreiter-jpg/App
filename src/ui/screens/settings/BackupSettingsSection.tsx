@@ -10,10 +10,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { AppCard } from '../../components/AppCard';
-import { formatDecimalDe } from '../../format/deFormat';
+import { formatDecimalDe, formatIsoDateDe } from '../../format/deFormat';
 import type { DatabaseDiagnostics } from '../../../data/db/sqliteDatabase';
 import {
   exportDatabaseBackup,
+  getLastBackupTimestampIso,
   restoreValidatedBackup,
   validateBackupFileBytes,
   type BackupValidationFailure,
@@ -47,6 +48,18 @@ export function BackupSettingsSection({
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [lastBackupIso, setLastBackupIso] = useState<string | null>(() =>
+    getLastBackupTimestampIso()
+  );
+
+  const formattedLastBackup = (() => {
+    if (!lastBackupIso) return 'Noch kein Backup erstellt';
+    const isoDate = lastBackupIso.slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+      return `Letztes Backup: ${formatIsoDateDe(isoDate)}`;
+    }
+    return 'Backup vorhanden';
+  })();
 
   const handleExportBackup = async () => {
     setExporting(true);
@@ -54,6 +67,7 @@ export function BackupSettingsSection({
     setStatusMessage(null);
     try {
       const result = await exportDatabaseBackup();
+      setLastBackupIso(getLastBackupTimestampIso());
       const kb = formatDecimalDe(result.byteLength / 1024, 1);
       setStatusMessage(
         result.delivery === 'share'
@@ -145,13 +159,11 @@ export function BackupSettingsSection({
               </h2>
               <p className="font-mono text-[11px] text-ink-muted tabular-nums">
                 {diagnostics
-                  ? `Aktuell: ${formatDecimalDe(
+                  ? `${formatDecimalDe(
                       diagnostics.databaseBytes / 1024,
                       1
-                    )} KB · ${diagnostics.totalRows} Einträge · Schema v${
-                      diagnostics.schemaVersion
-                    }`
-                  : 'SPEC 3.11 · Local-First'}
+                    )} KB · ${diagnostics.totalRows} Einträge · ${formattedLastBackup}`
+                  : formattedLastBackup}
               </p>
             </div>
           </div>

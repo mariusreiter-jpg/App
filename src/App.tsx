@@ -185,6 +185,7 @@ export default function App() {
                 onStartWorkout={() => handleSelectRoute('training')}
                 onOpenVerlauf={() => handleSelectRoute('verlauf')}
                 onOpenImportSync={() => handleSelectRoute('import_sync')}
+                onOpenSettings={() => handleSelectRoute('einstellungen')}
                 onDataChanged={() => void loadDiagnosticsAndSettings()}
               />
             ) : activeRoute === 'training' ? (
@@ -243,7 +244,7 @@ export default function App() {
         <aside className="hidden flex-col gap-6 lg:flex">
           <div>
             <p className="text-xs font-medium text-ink-muted">
-              Eisen &amp; Biofeedback · Lokal &amp; Offline
+              Train &amp; Thrive · Lokal &amp; Offline
             </p>
             <h2 className="mt-1 font-display text-3xl font-semibold tracking-tight text-white">
               Clean Dark OLED

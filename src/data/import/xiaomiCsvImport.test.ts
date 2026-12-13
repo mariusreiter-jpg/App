@@ -9,7 +9,9 @@ import {
   saveManualDailyPatchSync,
 } from '../daily/dailyRepository';
 import {
+  isXiaomiAggregatedFitnessCsvName,
   isXiaomiFitnessCsvName,
+  mergeXiaomiDatasets,
   parseCsvLine,
   parseXiaomiCsvText,
 } from './xiaomiCsvParser';
@@ -35,6 +37,14 @@ async function runTests() {
   assert.equal(
     isXiaomiFitnessCsvName('20261210_123456_MiFitness_hlth_center_sport_record.csv'),
     false
+  );
+  assert.equal(
+    isXiaomiFitnessCsvName('20261213_6452531646_MiFitness_hlth_center_aggregated_fitness_data.csv'),
+    false
+  );
+  assert.equal(
+    isXiaomiAggregatedFitnessCsvName('20261213_6452531646_MiFitness_hlth_center_aggregated_fitness_data.csv'),
+    true
   );
 
   // 2. Quote-Handling im CSV-Parser (kein split(","))
@@ -166,6 +176,47 @@ async function runTests() {
   assert.equal(batches.length, 1);
   const fkViolations = db.exec('PRAGMA foreign_key_check;');
   assert.equal(fkViolations.length, 0);
+
+  // 7. Aggregierte Mi-Fitness-Tagessummen + Multi-Device-Deduplizierung prüfen
+  const multiDeviceRawCsv = [
+    'Uid,Sid,Key,Time,Value,UpdateTime',
+    // Gleiche Minute: Smart Band (numerische SID) meldet 120, Handy meldet 115 -> Band gewinnt (keine Doppelzählung!)
+    '1,2270911537,steps,1796472000,"{""steps"":120,""time"":1796472000,""timezone"":4}",1796472060',
+    '1,hlth.gen_177679611461659,steps,1796472015,"{""steps"":115,""time"":1796472015,""timezone"":4}",1796472060',
+    // Andere Minute: nur Handy aktiv -> 80 Schritte werden ergänzt
+    '1,hlth.gen_177679611461659,steps,1796472120,"{""steps"":80,""time"":1796472120,""timezone"":4}",1796472180',
+  ].join('\n');
+  const multiRawParsed = parseXiaomiCsvText(
+    multiDeviceRawCsv,
+    '20261213_MiFitness_hlth_center_fitness_data.csv'
+  );
+  assert.equal(
+    multiRawParsed.days.find((d) => d.logDate === '2026-12-05')?.steps,
+    200,
+    'Multi-Device-Fallback zählt 120 (Band) + 80 (Handy in anderer Minute) = 200 ohne Doppelzählung'
+  );
+
+  const aggCsv = [
+    'Uid,Sid,Tag,Key,Time,Value,UpdateTime',
+    '6452531646,default,daily_report,steps,1796428800,"{""calories"":693,""distance"":10599,""steps"":17457}",1796515200',
+    '6452531646,default,daily_report,steps,1796860800,"{""calories"":431,""distance"":7274,""steps"":11578}",1796947200',
+    '6452531646,default,daily_mark,steps,1796428800,"{""has_data"":true}",1796515200',
+  ].join('\n');
+  const aggParsed = parseXiaomiCsvText(
+    aggCsv,
+    '20261213_MiFitness_hlth_center_aggregated_fitness_data.csv'
+  );
+  assert.equal(aggParsed.usedAggregatedSteps, true);
+  assert.equal(aggParsed.days.find((d) => d.logDate === '2026-12-05')?.steps, 17457);
+  assert.equal(aggParsed.days.find((d) => d.logDate === '2026-12-10')?.steps, 11578);
+
+  const merged = mergeXiaomiDatasets(multiRawParsed, aggParsed);
+  assert.equal(merged.usedAggregatedSteps, true);
+  assert.equal(
+    merged.days.find((d) => d.logDate === '2026-12-05')?.steps,
+    17457,
+    'Aggregierte Mi-Fitness-Tagessumme (17457) schlägt Roh-Fallback (200)'
+  );
 
   console.log(
     JSON.stringify({

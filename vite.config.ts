@@ -19,8 +19,8 @@ export default defineConfig(() => {
         manifest: {
           id: base,
           lang: 'de',
-          name: 'Eisen & Biofeedback',
-          short_name: 'Eisen',
+          name: 'Train & Thrive',
+          short_name: 'Train & Thrive',
           description:
             'Privater Offline-Bodybuilding- und täglicher Biofeedback-Tracker.',
           theme_color: '#000000',

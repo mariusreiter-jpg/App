@@ -19,7 +19,10 @@ import {
 } from '../format/deFormat';
 import {
   inspectXiaomiZip,
+  isAnyXiaomiSupportedCsvName,
+  isXiaomiAggregatedFitnessCsvName,
   isXiaomiFitnessCsvName,
+  mergeXiaomiDatasets,
   parseXiaomiCsvStream,
   parseXiaomiCsvText,
   parseXiaomiZipBlob,
@@ -120,8 +123,9 @@ export function ImportSyncScreen({
     void loadAttachedSampleCsv();
   }, [loadBatches, loadAttachedSampleCsv]);
 
-  const handleFileChange = async (file: File | null) => {
-    if (!file) return;
+  const handleFilesChange = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
     setError(null);
     setStatusMessage(null);
     setPendingZipFile(null);
@@ -129,18 +133,21 @@ export function ImportSyncScreen({
     setZipPassword('');
     setProgressRows(0);
 
-    const lowerName = file.name.toLowerCase();
-
-    if (lowerName.endsWith('.zip')) {
+    const zipFile = files.find((f) => f.name.toLowerCase().endsWith('.zip'));
+    if (zipFile) {
       setParsing(true);
       try {
-        const info = await inspectXiaomiZip(file);
+        const info = await inspectXiaomiZip(zipFile);
         if (info.encrypted) {
-          setPendingZipFile(file);
-          setPendingZipEntryName(info.matchedEntryName);
+          setPendingZipFile(zipFile);
+          setPendingZipEntryName(
+            info.aggregatedEntryName
+              ? `${info.matchedEntryName} + Tagessummen`
+              : info.matchedEntryName
+          );
           setPreview(null);
         } else {
-          const parsed = await parseXiaomiZipBlob(file);
+          const parsed = await parseXiaomiZipBlob(zipFile);
           await loadDatasetIntoPreview(parsed);
         }
       } catch (err) {
@@ -155,27 +162,50 @@ export function ImportSyncScreen({
       return;
     }
 
-    if (!lowerName.endsWith('.csv')) {
-      setError('Bitte eine Xiaomi-.zip-Datei oder eine entpackte .csv-Datei wählen.');
-      return;
-    }
-
-    if (!isXiaomiFitnessCsvName(file.name)) {
+    const csvFiles = files.filter((f) => f.name.toLowerCase().endsWith('.csv'));
+    if (csvFiles.length === 0) {
       setError(
-        'Dateiname endet nicht auf „_hlth_center_fitness_data.csv“. Bitte die Fitness-Daten-CSV aus dem Mi-Fitness-Export wählen.'
+        'Bitte die Xiaomi-.zip-Datei oder die entpackten .csv-Dateien wählen.'
       );
       return;
     }
 
+    const rawFile = csvFiles.find((f) => isXiaomiFitnessCsvName(f.name)) ?? null;
+    const aggFile =
+      csvFiles.find((f) => isXiaomiAggregatedFitnessCsvName(f.name)) ?? null;
+
+    if (!rawFile && !aggFile) {
+      const anySupported = csvFiles.some((f) =>
+        isAnyXiaomiSupportedCsvName(f.name)
+      );
+      if (!anySupported) {
+        setError(
+          'Bitte die „…_hlth_center_fitness_data.csv“ und/oder „…_hlth_center_aggregated_fitness_data.csv“ (oder direkt die .zip-Datei) wählen.'
+        );
+        return;
+      }
+    }
+
     setParsing(true);
     try {
-      const parsed =
-        typeof file.stream === 'function'
-          ? await parseXiaomiCsvStream(file.stream(), file.name, (rows) =>
+      const parseSingleCsv = async (f: File): Promise<XiaomiParsedDataset> =>
+        typeof f.stream === 'function'
+          ? await parseXiaomiCsvStream(f.stream(), f.name, (rows) =>
               setProgressRows(rows)
             )
-          : parseXiaomiCsvText(await file.text(), file.name);
-      await loadDatasetIntoPreview(parsed);
+          : parseXiaomiCsvText(await f.text(), f.name);
+
+      const rawDataset = rawFile ? await parseSingleCsv(rawFile) : null;
+      const aggDataset = aggFile ? await parseSingleCsv(aggFile) : null;
+
+      const merged = mergeXiaomiDatasets(
+        rawDataset,
+        aggDataset,
+        rawFile && aggFile
+          ? `${rawFile.name} + Tagessummen`
+          : (rawFile ?? aggFile)!.name
+      );
+      await loadDatasetIntoPreview(merged);
     } catch (err) {
       setError(
         err instanceof Error
@@ -263,14 +293,11 @@ export function ImportSyncScreen({
               Xiaomi-Export (HRV, Ruhepuls, Schlaf &amp; Schritte)
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-              Wähle das passwortgeschützte{' '}
-              <strong className="text-ink">.zip</strong> oder die entpackte{' '}
-              <span className="font-mono text-ink">
-                …_hlth_center_fitness_data.csv
-              </span>
-              . Exakte Rohdaten für Schritte, Schlaf, Ruhepuls &amp; HRV haben
-              Vorrang vor Health Connect; manuell eingetragene Werte bleiben
-              geschützt.
+              Am besten direkt die <strong className="text-ink">.zip</strong>{' '}
+              aus dem Mi-Fitness-Export wählen (liest automatisch Detail-Daten
+              für HRV/Schlaf &amp; offizielle Tagessummen für 100 % exakte
+              Schritte) – oder beide entpackten CSVs gemeinsam auswählen.
+              Manuelle Werte bleiben geschützt.
             </p>
           </div>
         </div>
@@ -278,11 +305,11 @@ export function ImportSyncScreen({
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept=".csv,.zip,text/csv,application/zip"
           className="hidden"
           onChange={(e) => {
-            const file = e.target.files?.[0] ?? null;
-            void handleFileChange(file);
+            void handleFilesChange(e.target.files);
             e.target.value = '';
           }}
         />
@@ -408,23 +435,40 @@ export function ImportSyncScreen({
             </p>
             <p className="mt-1 font-mono text-[11px] text-ink-secondary tabular-nums">
               Schritte: {preview.dataset.stepsDaysFound} Tage · Ruhepuls:{' '}
-              {preview.dataset.restingHrDaysFound} Tage · Ignorierte Keys:{' '}
-              {preview.dataset.rowsIgnoredOtherKeys} · Nickerchen:{' '}
+              {preview.dataset.restingHrDaysFound} Tage · Nickerchen:{' '}
               {preview.dataset.napsSkipped}
             </p>
+            {preview.dataset.usedAggregatedSteps ? (
+              <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-accent">
+                <CheckCircle2 size={13} className="shrink-0" />
+                <span>
+                  Exakte Mi-Fitness-Tagessummen für Schritte geladen (Band +
+                  Handy zusammengeführt)
+                </span>
+              </p>
+            ) : (
+              preview.dataset.stepsDaysFound > 0 && (
+                <p className="mt-1 text-[11px] text-ink-muted">
+                  Tipp: Für 100 % exakte Schritte am besten die .zip oder
+                  zusätzlich die …aggregated_fitness_data.csv mit auswählen.
+                </p>
+              )
+            )}
             {(preview.protectedManualFieldCount > 0 ||
               preview.protectedHcFieldCount > 0) && (
               <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-accent-secondary">
                 <ShieldCheck size={13} className="shrink-0" />
                 <span>
                   Geschützt: {preview.protectedManualFieldCount} manuelle Felder
-                  · {preview.protectedHcFieldCount} Health-Connect-Felder
+                  {preview.protectedHcFieldCount > 0
+                    ? ` · ${preview.protectedHcFieldCount} Health-Connect-Felder`
+                    : ''}
                 </span>
               </p>
             )}
           </div>
 
-          {/* Tagesweise Vorschau-Tabelle */}
+          {/* Tagesweise Vorschau-Tabelle (neueste Tage zuerst) */}
           <div className="mt-2.5 overflow-x-auto rounded-[var(--radius-control)] border border-hairline">
             <table className="w-full border-collapse text-left text-xs tabular-nums">
               <thead>
@@ -440,7 +484,7 @@ export function ImportSyncScreen({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-divider)] bg-oled">
-                {preview.rows.map((row) => {
+                {[...preview.rows].reverse().map((row) => {
                   const statusColor =
                     row.action === 'new'
                       ? 'text-accent'

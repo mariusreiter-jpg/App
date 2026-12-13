@@ -62,20 +62,41 @@ export interface XiaomiParsedDataset {
   stepsDaysFound: number;
   napsSkipped: number;
   incompleteNights: number;
+  /** true, wenn die exakten geräteübergreifend zusammengeführten Mi-Fitness-Tagessummen (aggregated_fitness_data) genutzt wurden */
+  usedAggregatedSteps: boolean;
   issues: XiaomiParseIssue[];
 }
 
 export const XIAOMI_FITNESS_DATA_SUFFIX = '_hlth_center_fitness_data.csv';
+export const XIAOMI_AGGREGATED_DATA_SUFFIX =
+  '_hlth_center_aggregated_fitness_data.csv';
 
 /**
- * Erkennt die relevante Xiaomi-CSV über ihre Endung (SPEC 3.8).
- * Akzeptiert zusätzlich pseudonymisierte Beispieldateien mit Namensmuster
- * „*hlth_center_fitness_data*.csv“.
+ * Erkennt die aggregierte Mi-Fitness-CSV (`..._hlth_center_aggregated_fitness_data.csv`),
+ * die die offiziellen, geräteübergreifend zusammengeführten Tagessummen (Schritte etc.) enthält.
+ */
+export function isXiaomiAggregatedFitnessCsvName(fileName: string): boolean {
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith(XIAOMI_AGGREGATED_DATA_SUFFIX)) return true;
+  return /hlth_center_aggregated_fitness_data[^/\\]*\.csv$/i.test(lower);
+}
+
+/**
+ * Erkennt die Detail-Fitness-CSV (`..._hlth_center_fitness_data.csv`, inkl. HRV & Schlaf).
+ * Schließt `aggregated_fitness_data` bewusst aus, damit beide Dateien sauber getrennt bleiben.
  */
 export function isXiaomiFitnessCsvName(fileName: string): boolean {
   const lower = fileName.trim().toLowerCase();
+  if (isXiaomiAggregatedFitnessCsvName(lower)) return false;
   if (lower.endsWith(XIAOMI_FITNESS_DATA_SUFFIX)) return true;
   return /hlth_center_fitness_data[^/\\]*\.csv$/i.test(lower);
+}
+
+export function isAnyXiaomiSupportedCsvName(fileName: string): boolean {
+  return (
+    isXiaomiFitnessCsvName(fileName) ||
+    isXiaomiAggregatedFitnessCsvName(fileName)
+  );
 }
 
 /**
@@ -177,7 +198,7 @@ export function formatUnixWithTimezone(
 }
 
 /**
- * SPEC 3.8: Für `resting_heart_rate` ist das Datum = `date_time` als UTC-Datum (00:00 UTC).
+ * SPEC 3.8: Für `resting_heart_rate` und `daily_report` ist das Datum = UTC-Datum (00:00 UTC).
  */
 export function formatUnixAsUtcDate(unixSeconds: number): string {
   const dt = new Date(unixSeconds * 1000);
@@ -195,14 +216,24 @@ function asFiniteNumber(val: unknown): number | null {
   return null;
 }
 
+function isWearableSid(sid: string): boolean {
+  // Xiaomi Smart Bands / Uhren verwenden rein numerische SIDs (z. B. 2270911537),
+  // Smartphones & Tablets verwenden "hlth.gen_..."
+  return /^\d+$/.test(sid.trim());
+}
+
 /**
  * Zeilenweiser Streaming-Parser für Xiaomi Mi Fitness `..._hlth_center_fitness_data.csv` (> 12 MB).
- * Verarbeitet ausschließlich `sleep` und `resting_heart_rate`, alle anderen Keys werden vor JSON.parse übersprungen.
+ * - Schlaf & HRV (`sleep` inkl. `avg_hrv`)
+ * - Ruhepuls (`resting_heart_rate`)
+ * - Schritte-Fallback (`steps`): pro Minute geräteübergreifend dedupliziert (Uhr/Band vor Smartphone),
+ *   damit parallele Aufzeichnungen von Band + Handy + Tablet nicht doppelt gezählt werden.
  */
 export class XiaomiFitnessStreamParser {
   private readonly fileName: string;
   private lineNumber = 0;
   private headerValidated = false;
+  private sidColIdx = 1;
   private keyColIdx = 2;
   private timeColIdx = 3;
   private valueColIdx = 4;
@@ -215,10 +246,14 @@ export class XiaomiFitnessStreamParser {
   private napsSkipped = 0;
   private incompleteNights = 0;
 
-  private readonly seenTimeKey = new Set<string>();
+  private readonly seenRowKey = new Set<string>();
   private readonly sleepByDate = new Map<string, ParsedSleepNight>();
   private readonly rhrByDate = new Map<string, ParsedRestingHrDay>();
-  private readonly stepsByDate = new Map<string, number>();
+  /** Pro Datum -> Minuten-Bucket -> bester Eintrag (Wearable vor Smartphone, verhindert Doppelzählung) */
+  private readonly stepBucketsByDate = new Map<
+    string,
+    Map<number, { isWearable: boolean; steps: number }>
+  >();
   private readonly issues: XiaomiParseIssue[] = [];
 
   constructor(fileName: string) {
@@ -234,23 +269,23 @@ export class XiaomiFitnessStreamParser {
     if (!this.headerValidated) {
       const firstLine = cleanLine.replace(/^\uFEFF/, '');
       const headerCols = parseCsvLine(firstLine).map((c) => c.trim().toLowerCase());
+      const sidIdx = headerCols.indexOf('sid');
       const keyIdx = headerCols.indexOf('key');
       const timeIdx = headerCols.indexOf('time');
       const valIdx = headerCols.indexOf('value');
       if (keyIdx !== -1 && timeIdx !== -1 && valIdx !== -1) {
+        if (sidIdx !== -1) this.sidColIdx = sidIdx;
         this.keyColIdx = keyIdx;
         this.timeColIdx = timeIdx;
         this.valueColIdx = valIdx;
         this.headerValidated = true;
         return;
       }
-      // Falls Datei ohne Header beginnt, Standard-Spalten nutzen und Zeile parsen
       this.headerValidated = true;
     }
 
     this.rowsTotal += 1;
 
-    // Schneller Vorfilter ohne vollständiges JSON-Parsing für nicht relevante Keys
     const cols = parseCsvLine(cleanLine);
     const key = (cols[this.keyColIdx] ?? '').trim();
     if (key !== 'sleep' && key !== 'resting_heart_rate' && key !== 'steps') {
@@ -259,15 +294,16 @@ export class XiaomiFitnessStreamParser {
     }
 
     this.rowsRelevant += 1;
+    const sid = (cols[this.sidColIdx] ?? '').trim();
     const rawTime = (cols[this.timeColIdx] ?? '').trim();
     const rawValue = cols[this.valueColIdx] ?? '';
-    const dedupKey = `${rawTime}::${key}`;
+    const dedupKey = `${sid}::${rawTime}::${key}`;
 
-    if (this.seenTimeKey.has(dedupKey)) {
+    if (this.seenRowKey.has(dedupKey)) {
       this.rowsDuplicateInFile += 1;
       return;
     }
-    this.seenTimeKey.add(dedupKey);
+    this.seenRowKey.add(dedupKey);
 
     let payload: Record<string, unknown>;
     try {
@@ -294,13 +330,14 @@ export class XiaomiFitnessStreamParser {
     } else if (key === 'sleep') {
       this.handleSleep(payload, rowTimeUnix);
     } else if (key === 'steps') {
-      this.handleSteps(payload, rowTimeUnix);
+      this.handleSteps(payload, rowTimeUnix, sid);
     }
   }
 
   private handleSteps(
     payload: Record<string, unknown>,
-    rowTimeUnix: number | null
+    rowTimeUnix: number | null,
+    sid: string
   ): void {
     const count = asFiniteNumber(payload.steps);
     const timeUnix = asFiniteNumber(payload.time) ?? rowTimeUnix;
@@ -317,8 +354,24 @@ export class XiaomiFitnessStreamParser {
 
     const tzQuarter = asFiniteNumber(payload.timezone);
     const local = formatUnixWithTimezone(timeUnix, tzQuarter);
-    const prev = this.stepsByDate.get(local.dateIso) ?? 0;
-    this.stepsByDate.set(local.dateIso, prev + Math.round(count));
+    const minuteBucket = Math.floor(timeUnix / 60);
+    const rounded = Math.round(count);
+    const wearable = isWearableSid(sid);
+
+    let dayBuckets = this.stepBucketsByDate.get(local.dateIso);
+    if (!dayBuckets) {
+      dayBuckets = new Map();
+      this.stepBucketsByDate.set(local.dateIso, dayBuckets);
+    }
+
+    const existing = dayBuckets.get(minuteBucket);
+    if (
+      !existing ||
+      (wearable && !existing.isWearable) ||
+      (wearable === existing.isWearable && rounded > existing.steps)
+    ) {
+      dayBuckets.set(minuteBucket, { isWearable: wearable, steps: rounded });
+    }
   }
 
   private handleRestingHeartRate(
@@ -446,11 +499,20 @@ export class XiaomiFitnessStreamParser {
   }
 
   finalize(): XiaomiParsedDataset {
+    const stepsByDate = new Map<string, number>();
+    for (const [dateIso, buckets] of this.stepBucketsByDate.entries()) {
+      let sum = 0;
+      for (const entry of buckets.values()) {
+        sum += entry.steps;
+      }
+      stepsByDate.set(dateIso, sum);
+    }
+
     const allDates = Array.from(
       new Set([
         ...this.sleepByDate.keys(),
         ...this.rhrByDate.keys(),
-        ...this.stepsByDate.keys(),
+        ...stepsByDate.keys(),
       ])
     ).sort();
 
@@ -458,7 +520,7 @@ export class XiaomiFitnessStreamParser {
       logDate,
       sleep: this.sleepByDate.get(logDate) ?? null,
       restingHr: this.rhrByDate.get(logDate) ?? null,
-      steps: this.stepsByDate.get(logDate) ?? null,
+      steps: stepsByDate.get(logDate) ?? null,
     }));
 
     const nightsFound = this.sleepByDate.size;
@@ -480,22 +542,332 @@ export class XiaomiFitnessStreamParser {
       nightsFound,
       nightsWithHrv,
       restingHrDaysFound: this.rhrByDate.size,
-      stepsDaysFound: this.stepsByDate.size,
+      stepsDaysFound: stepsByDate.size,
       napsSkipped: this.napsSkipped,
       incompleteNights: this.incompleteNights,
+      usedAggregatedSteps: false,
       issues: this.issues,
     };
   }
 }
 
 /**
- * Parst einen Text-Inhalt zeilenweise (für Unit-Tests und kleinere Dateien).
+ * Zeilenweiser Streaming-Parser für Xiaomi Mi Fitness `..._hlth_center_aggregated_fitness_data.csv`.
+ * Enthält unter `Tag = daily_report` + `Sid = default` die 100 % exakten, von Mi Fitness
+ * geräteübergreifend (Band + Smartphone + Tablet) berechneten Tages-Gesamtwerte!
+ */
+export class XiaomiAggregatedFitnessStreamParser {
+  private readonly fileName: string;
+  private lineNumber = 0;
+  private headerValidated = false;
+  private sidColIdx = 1;
+  private tagColIdx = 2;
+  private keyColIdx = 3;
+  private timeColIdx = 4;
+  private valueColIdx = 5;
+  private updateTimeColIdx = 6;
+
+  private rowsTotal = 0;
+  private rowsRelevant = 0;
+  private rowsIgnoredOtherKeys = 0;
+  private rowsRejected = 0;
+
+  private readonly stepsByDate = new Map<
+    string,
+    { steps: number; isDefault: boolean; updateTime: number }
+  >();
+  private readonly rhrByDate = new Map<string, ParsedRestingHrDay>();
+  private readonly sleepByDate = new Map<string, ParsedSleepNight>();
+  private readonly issues: XiaomiParseIssue[] = [];
+
+  constructor(fileName: string) {
+    this.fileName = fileName;
+  }
+
+  processLine(rawLine: string): void {
+    const cleanLine = rawLine.replace(/\r$/, '');
+    if (!cleanLine.trim()) return;
+    this.lineNumber += 1;
+
+    // Kopfzeile: Uid,Sid,Tag,Key,Time,Value,UpdateTime
+    if (!this.headerValidated) {
+      const firstLine = cleanLine.replace(/^\uFEFF/, '');
+      const headerCols = parseCsvLine(firstLine).map((c) => c.trim().toLowerCase());
+      const sidIdx = headerCols.indexOf('sid');
+      const tagIdx = headerCols.indexOf('tag');
+      const keyIdx = headerCols.indexOf('key');
+      const timeIdx = headerCols.indexOf('time');
+      const valIdx = headerCols.indexOf('value');
+      const updIdx = headerCols.indexOf('updatetime');
+      if (tagIdx !== -1 && keyIdx !== -1 && timeIdx !== -1 && valIdx !== -1) {
+        if (sidIdx !== -1) this.sidColIdx = sidIdx;
+        this.tagColIdx = tagIdx;
+        this.keyColIdx = keyIdx;
+        this.timeColIdx = timeIdx;
+        this.valueColIdx = valIdx;
+        if (updIdx !== -1) this.updateTimeColIdx = updIdx;
+        this.headerValidated = true;
+        return;
+      }
+      this.headerValidated = true;
+    }
+
+    this.rowsTotal += 1;
+    const cols = parseCsvLine(cleanLine);
+    const tag = (cols[this.tagColIdx] ?? '').trim();
+    const key = (cols[this.keyColIdx] ?? '').trim();
+
+    if (
+      tag !== 'daily_report' ||
+      (key !== 'steps' && key !== 'heart_rate' && key !== 'sleep')
+    ) {
+      this.rowsIgnoredOtherKeys += 1;
+      return;
+    }
+
+    this.rowsRelevant += 1;
+    const sid = (cols[this.sidColIdx] ?? '').trim();
+    const timeUnix = asFiniteNumber(cols[this.timeColIdx]);
+    const updateTime = asFiniteNumber(cols[this.updateTimeColIdx]) ?? 0;
+    const rawValue = cols[this.valueColIdx] ?? '';
+
+    if (timeUnix === null) {
+      this.rowsRejected += 1;
+      return;
+    }
+
+    let payload: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(rawValue) as unknown;
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('Value ist kein JSON-Objekt');
+      }
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      this.rowsRejected += 1;
+      this.issues.push({
+        lineNumber: this.lineNumber,
+        key,
+        logDate: formatUnixAsUtcDate(timeUnix),
+        reason: 'Ungültiges JSON in aggregierter Spalte Value',
+      });
+      return;
+    }
+
+    const logDate = formatUnixAsUtcDate(timeUnix);
+    const isDefault = sid === 'default' || sid === '';
+
+    if (key === 'steps') {
+      const count = asFiniteNumber(payload.steps);
+      if (count === null || count < 0 || count > 200_000) {
+        this.rowsRejected += 1;
+        return;
+      }
+      const prev = this.stepsByDate.get(logDate);
+      if (
+        !prev ||
+        (isDefault && !prev.isDefault) ||
+        (isDefault === prev.isDefault && updateTime >= prev.updateTime)
+      ) {
+        this.stepsByDate.set(logDate, {
+          steps: Math.round(count),
+          isDefault,
+          updateTime,
+        });
+      }
+    } else if (key === 'heart_rate') {
+      const rhr = asFiniteNumber(payload.avg_rhr);
+      if (rhr !== null && rhr >= 25 && rhr <= 220) {
+        const existing = this.rhrByDate.get(logDate);
+        if (!existing || isDefault) {
+          this.rhrByDate.set(logDate, {
+            logDate,
+            sourceTimeUnix: timeUnix,
+            bpm: Math.round(rhr),
+          });
+        }
+      }
+    } else if (key === 'sleep') {
+      const segs = Array.isArray(payload.segment_details)
+        ? (payload.segment_details as Array<Record<string, unknown>>)
+        : [];
+      let mainSeg: Record<string, unknown> | null = null;
+      let maxSegDur = -1;
+      for (const seg of segs) {
+        const d = asFiniteNumber(seg.duration);
+        if (d !== null && d > maxSegDur) {
+          maxSegDur = d;
+          mainSeg = seg;
+        }
+      }
+      const durationMin =
+        (mainSeg ? asFiniteNumber(mainSeg.duration) : null) ??
+        asFiniteNumber(payload.total_duration);
+      if (durationMin === null || durationMin <= 0) return;
+
+      const bedUnix = mainSeg ? asFiniteNumber(mainSeg.bedtime) : null;
+      const wakeUnix = mainSeg ? asFiniteNumber(mainSeg.wake_up_time) : null;
+      const bedLocal =
+        bedUnix !== null ? formatUnixWithTimezone(bedUnix, null) : null;
+      const wakeLocal =
+        wakeUnix !== null ? formatUnixWithTimezone(wakeUnix, null) : null;
+
+      const candidate: ParsedSleepNight = {
+        logDate,
+        measuredAtIso: wakeLocal?.isoLocal ?? `${logDate}T07:00:00`,
+        sourceTimeUnix: wakeUnix ?? timeUnix,
+        durationMinutes: Math.round(durationMin),
+        bedtimeHhMm: bedLocal?.clockHhMm ?? null,
+        waketimeHhMm: wakeLocal?.clockHhMm ?? null,
+        avgHrvMs: null,
+        timezoneQuarterHours: null,
+        extra: {
+          hrvMedian: null,
+          minHrv: null,
+          maxHrv: null,
+          hrvLowerQuantile: null,
+          hrvUpperQuantile: null,
+          deepMinutes: asFiniteNumber(payload.sleep_deep_duration),
+          lightMinutes: asFiniteNumber(payload.sleep_light_duration),
+          remMinutes: asFiniteNumber(payload.sleep_rem_duration),
+          sleepEfficiency: null,
+          avgHr: asFiniteNumber(payload.avg_hr),
+          avgSpo2: asFiniteNumber(payload.avg_spo2),
+        },
+      };
+
+      const existing = this.sleepByDate.get(logDate);
+      if (!existing || candidate.durationMinutes > existing.durationMinutes) {
+        this.sleepByDate.set(logDate, candidate);
+      }
+    }
+  }
+
+  finalize(): XiaomiParsedDataset {
+    const allDates = Array.from(
+      new Set([
+        ...this.stepsByDate.keys(),
+        ...this.rhrByDate.keys(),
+        ...this.sleepByDate.keys(),
+      ])
+    ).sort();
+
+    const days: XiaomiParsedDay[] = allDates.map((logDate) => ({
+      logDate,
+      sleep: this.sleepByDate.get(logDate) ?? null,
+      restingHr: this.rhrByDate.get(logDate) ?? null,
+      steps: this.stepsByDate.get(logDate)?.steps ?? null,
+    }));
+
+    return {
+      fileName: this.fileName,
+      days,
+      dateFrom: allDates[0] ?? null,
+      dateTo: allDates[allDates.length - 1] ?? null,
+      rowsTotal: this.rowsTotal,
+      rowsRelevant: this.rowsRelevant,
+      rowsIgnoredOtherKeys: this.rowsIgnoredOtherKeys,
+      rowsDuplicateInFile: 0,
+      rowsRejected: this.rowsRejected,
+      nightsFound: this.sleepByDate.size,
+      nightsWithHrv: 0,
+      restingHrDaysFound: this.rhrByDate.size,
+      stepsDaysFound: this.stepsByDate.size,
+      napsSkipped: 0,
+      incompleteNights: 0,
+      usedAggregatedSteps: this.stepsByDate.size > 0,
+      issues: this.issues,
+    };
+  }
+}
+
+/**
+ * Führt Detail-Daten (`hlth_center_fitness_data`, inkl. HRV & Schlaf) und
+ * offizielle Mi-Fitness-Tagessummen (`hlth_center_aggregated_fitness_data`) zusammen:
+ * - Schritte: Aggregierte Mi-Fitness-Tagessummen haben immer Vorrang (100 % exakt!).
+ * - Schlaf & HRV: Detail-Datei hat Vorrang (enthält `avg_hrv` & Zeitzone).
+ * - Ruhepuls: Detail-Datei hat Vorrang, sonst aggregierter `avg_rhr`.
+ */
+export function mergeXiaomiDatasets(
+  rawDataset: XiaomiParsedDataset | null,
+  aggregatedDataset: XiaomiParsedDataset | null,
+  displayFileName?: string
+): XiaomiParsedDataset {
+  if (!rawDataset && !aggregatedDataset) {
+    throw new Error('Keine gültige Xiaomi-Datei zum Zusammenführen vorhanden.');
+  }
+  if (!rawDataset && aggregatedDataset) {
+    return aggregatedDataset;
+  }
+  if (rawDataset && !aggregatedDataset) {
+    return rawDataset;
+  }
+
+  const raw = rawDataset!;
+  const agg = aggregatedDataset!;
+
+  const rawByDate = new Map(raw.days.map((d) => [d.logDate, d]));
+  const aggByDate = new Map(agg.days.map((d) => [d.logDate, d]));
+
+  const allDates = Array.from(
+    new Set([...rawByDate.keys(), ...aggByDate.keys()])
+  ).sort();
+
+  let nightsFound = 0;
+  let nightsWithHrv = 0;
+  let restingHrDaysFound = 0;
+  let stepsDaysFound = 0;
+
+  const days: XiaomiParsedDay[] = allDates.map((logDate) => {
+    const r = rawByDate.get(logDate);
+    const a = aggByDate.get(logDate);
+
+    const sleep = r?.sleep ?? a?.sleep ?? null;
+    const restingHr = r?.restingHr ?? a?.restingHr ?? null;
+    // Aggregierte Mi-Fitness-Tagessumme gewinnt IMMER für Schritte!
+    const steps = a?.steps ?? r?.steps ?? null;
+
+    if (sleep) {
+      nightsFound += 1;
+      if (sleep.avgHrvMs !== null) nightsWithHrv += 1;
+    }
+    if (restingHr) restingHrDaysFound += 1;
+    if (steps !== null) stepsDaysFound += 1;
+
+    return { logDate, sleep, restingHr, steps };
+  });
+
+  return {
+    fileName: displayFileName ?? `${raw.fileName} + Tagessummen`,
+    days,
+    dateFrom: allDates[0] ?? null,
+    dateTo: allDates[allDates.length - 1] ?? null,
+    rowsTotal: raw.rowsTotal + agg.rowsTotal,
+    rowsRelevant: raw.rowsRelevant + agg.rowsRelevant,
+    rowsIgnoredOtherKeys: raw.rowsIgnoredOtherKeys + agg.rowsIgnoredOtherKeys,
+    rowsDuplicateInFile: raw.rowsDuplicateInFile + agg.rowsDuplicateInFile,
+    rowsRejected: raw.rowsRejected + agg.rowsRejected,
+    nightsFound,
+    nightsWithHrv,
+    restingHrDaysFound,
+    stepsDaysFound,
+    napsSkipped: raw.napsSkipped + agg.napsSkipped,
+    incompleteNights: raw.incompleteNights + agg.incompleteNights,
+    usedAggregatedSteps: agg.usedAggregatedSteps,
+    issues: [...raw.issues, ...agg.issues],
+  };
+}
+
+/**
+ * Parst einen Text-Inhalt zeilenweise (erkennt automatisch Detail- vs. Aggregated-CSV).
  */
 export function parseXiaomiCsvText(
   csvText: string,
   fileName: string
 ): XiaomiParsedDataset {
-  const parser = new XiaomiFitnessStreamParser(fileName);
+  const parser = isXiaomiAggregatedFitnessCsvName(fileName)
+    ? new XiaomiAggregatedFitnessStreamParser(fileName)
+    : new XiaomiFitnessStreamParser(fileName);
   let start = 0;
   for (let i = 0; i < csvText.length; i += 1) {
     if (csvText.charCodeAt(i) === 10) {
@@ -511,13 +883,16 @@ export function parseXiaomiCsvText(
 
 /**
  * Echter Chunk-Stream für große CSV-Dateien (> 12 MB / > 100.000 Zeilen) ohne Voll-Buffering.
+ * Erkennt automatisch Detail-CSV vs. Aggregated-CSV anhand des Dateinamens.
  */
 export async function parseXiaomiCsvStream(
   stream: ReadableStream<Uint8Array>,
   fileName: string,
   onProgress?: (rowsProcessed: number) => void
 ): Promise<XiaomiParsedDataset> {
-  const parser = new XiaomiFitnessStreamParser(fileName);
+  const parser = isXiaomiAggregatedFitnessCsvName(fileName)
+    ? new XiaomiAggregatedFitnessStreamParser(fileName)
+    : new XiaomiFitnessStreamParser(fileName);
   const reader = stream.getReader();
   const decoder = new TextDecoder('utf-8');
   let remainder = '';
@@ -554,28 +929,35 @@ export async function parseXiaomiCsvStream(
 
 export interface ZipInspectionResult {
   matchedEntryName: string;
+  aggregatedEntryName: string | null;
   encrypted: boolean;
 }
 
 /**
- * Sucht in einer Xiaomi-ZIP-Datei nach dem Eintrag mit Endung `_hlth_center_fitness_data.csv`
- * und prüft, ob ein Passwort (AES) benötigt wird.
+ * Sucht in einer Xiaomi-ZIP-Datei nach `_hlth_center_fitness_data.csv` UND
+ * `_hlth_center_aggregated_fitness_data.csv` und prüft, ob ein Passwort (AES) benötigt wird.
  */
 export async function inspectXiaomiZip(blob: Blob): Promise<ZipInspectionResult> {
   const zipReader = new ZipReader(new BlobReader(blob));
   try {
     const entries = await zipReader.getEntries();
-    const match = entries.find(
+    const rawMatch = entries.find(
       (entry) => !entry.directory && isXiaomiFitnessCsvName(entry.filename)
     );
-    if (!match) {
+    const aggMatch = entries.find(
+      (entry) =>
+        !entry.directory && isXiaomiAggregatedFitnessCsvName(entry.filename)
+    );
+    const primary = rawMatch ?? aggMatch;
+    if (!primary) {
       throw new Error(
-        'Keine passende Datei mit Endung „_hlth_center_fitness_data.csv“ im ZIP-Archiv gefunden.'
+        'Keine passende Mi-Fitness-CSV („_hlth_center_fitness_data.csv“ oder „_hlth_center_aggregated_fitness_data.csv“) im ZIP-Archiv gefunden.'
       );
     }
     return {
-      matchedEntryName: match.filename,
-      encrypted: Boolean(match.encrypted),
+      matchedEntryName: primary.filename,
+      aggregatedEntryName: aggMatch?.filename ?? null,
+      encrypted: Boolean(rawMatch?.encrypted || aggMatch?.encrypted),
     };
   } finally {
     await zipReader.close();
@@ -583,8 +965,8 @@ export async function inspectXiaomiZip(blob: Blob): Promise<ZipInspectionResult>
 }
 
 /**
- * Entschlüsselt (falls AES-geschützt) den passenden CSV-Eintrag aus dem Xiaomi-ZIP
- * und parst ihn zeilenweise – 100 % lokal im Browser.
+ * Entschlüsselt (falls AES-geschützt) sowohl Detail-CSV als auch Aggregated-CSV aus dem
+ * Xiaomi-ZIP und führt sie direkt zusammen (100 % lokal im Browser).
  */
 export async function parseXiaomiZipBlob(
   blob: Blob,
@@ -593,20 +975,53 @@ export async function parseXiaomiZipBlob(
   const zipReader = new ZipReader(new BlobReader(blob));
   try {
     const entries = await zipReader.getEntries();
-    const match = entries.find(
+    const rawMatch = entries.find(
       (entry) => !entry.directory && isXiaomiFitnessCsvName(entry.filename)
     );
-    if (!match || !('getData' in match) || typeof match.getData !== 'function') {
+    const aggMatch = entries.find(
+      (entry) =>
+        !entry.directory && isXiaomiAggregatedFitnessCsvName(entry.filename)
+    );
+
+    if (!rawMatch && !aggMatch) {
       throw new Error(
-        'Keine Datei mit Endung „_hlth_center_fitness_data.csv“ im ZIP gefunden.'
+        'Keine passende Mi-Fitness-CSV im ZIP gefunden.'
       );
     }
 
     try {
-      const csvText = await match.getData(new TextWriter(), {
-        password: password || undefined,
-      });
-      return parseXiaomiCsvText(csvText, match.filename);
+      let rawDataset: XiaomiParsedDataset | null = null;
+      let aggDataset: XiaomiParsedDataset | null = null;
+
+      if (
+        rawMatch &&
+        'getData' in rawMatch &&
+        typeof rawMatch.getData === 'function'
+      ) {
+        const csvText = await rawMatch.getData(new TextWriter(), {
+          password: password || undefined,
+        });
+        rawDataset = parseXiaomiCsvText(csvText, rawMatch.filename);
+      }
+
+      if (
+        aggMatch &&
+        'getData' in aggMatch &&
+        typeof aggMatch.getData === 'function'
+      ) {
+        const aggText = await aggMatch.getData(new TextWriter(), {
+          password: password || undefined,
+        });
+        aggDataset = parseXiaomiCsvText(aggText, aggMatch.filename);
+      }
+
+      return mergeXiaomiDatasets(
+        rawDataset,
+        aggDataset,
+        rawMatch && aggMatch
+          ? `${rawMatch.filename} + Tagessummen`
+          : (rawMatch ?? aggMatch)!.filename
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
       if (
