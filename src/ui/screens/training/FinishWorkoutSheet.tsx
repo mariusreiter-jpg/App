@@ -19,10 +19,13 @@ interface FinishWorkoutSheetProps {
   workingSetCount: number;
   totalVolumeKg: number;
   muscleVolumeItems: MuscleVolumeItem[];
+  saveToTemplateName?: string | null;
+  templateHasChanges?: boolean;
   onConfirmFinish: (params: {
     title: string;
     rating: number;
     notes: string | null;
+    saveToTemplate: boolean;
   }) => Promise<void>;
   onCancel: () => void;
 }
@@ -51,12 +54,15 @@ export function FinishWorkoutSheet({
   workingSetCount,
   totalVolumeKg,
   muscleVolumeItems,
+  saveToTemplateName = null,
+  templateHasChanges = false,
   onConfirmFinish,
   onCancel,
 }: FinishWorkoutSheetProps) {
   const [title, setTitle] = useState(workoutTitle);
   const [rating, setRating] = useState<number>(4);
   const [notes, setNotes] = useState<string>('');
+  const [saveToTemplate, setSaveToTemplate] = useState<boolean>(false);
   const [highlightedMuscle, setHighlightedMuscle] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +86,7 @@ export function FinishWorkoutSheet({
         title: title.trim() || workoutTitle,
         rating,
         notes: notes.trim() || null,
+        saveToTemplate: Boolean(saveToTemplateName && saveToTemplate),
       });
     } catch (err) {
       setError(
@@ -293,6 +300,44 @@ export function FinishWorkoutSheet({
             className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-elevated px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
           />
         </AppCard>
+
+        {saveToTemplateName && (
+          <AppCard
+            className={
+              saveToTemplate ? 'border-[var(--color-accent-border)]' : ''
+            }
+          >
+            <button
+              type="button"
+              role="switch"
+              aria-checked={saveToTemplate}
+              onClick={() => setSaveToTemplate((v) => !v)}
+              className="flex w-full items-center justify-between gap-3 text-left"
+            >
+              <div className="min-w-0">
+                <span className="block text-xs font-semibold text-white">
+                  Änderungen in Vorlage „{saveToTemplateName}“ übernehmen
+                  {templateHasChanges ? ' · angepasst' : ''}
+                </span>
+                <span className="mt-0.5 block text-[11px] text-ink-muted">
+                  Speichert aktuelle Übungen, Reihenfolge & absolvierte
+                  Satzzahlen für das nächste Training.
+                </span>
+              </div>
+              <span
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                  saveToTemplate ? 'bg-accent' : 'bg-surface-elevated ring-1 ring-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${
+                    saveToTemplate ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+            </button>
+          </AppCard>
+        )}
       </div>
 
       <div className="mt-4 grid grid-cols-[1fr_2fr] gap-2">

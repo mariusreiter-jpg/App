@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.webkit.MimeTypeMap
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -151,14 +153,28 @@ class MainActivity : ComponentActivity() {
             addJavascriptInterface(NativeShareBridge(applicationContext), "AndroidNativeShare")
         }
 
-        // Systemleisten (Kamera-Punchhole & Gestenleiste) sauber als Padding anwenden
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+        // Systemleisten & Kamera-Punchhole auf nativem Container-FrameLayout anwenden
+        // (zuverlässig auch bei targetSdk 36 / HyperOS, wo WebView.setPadding ignoriert werden kann)
+        val rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(
+                webView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
 
-        setContentView(webView)
+        setContentView(rootContainer)
 
         onBackPressedDispatcher.addCallback(
             this,

@@ -239,9 +239,9 @@ export function serializeFieldSourcesJson(
 }
 
 /**
- * Prüft SPEC 3.9 & 3.8 #5 Quellen-Vorrang:
+ * Quellen-Vorrang:
  * - Manuelle Werte werden NIE von Sync oder Import überschrieben.
- * - Health Connect hat Vorrang vor Xiaomi-CSV.
+ * - Xiaomi-CSV (exakte Rohdaten aus wöchentlichem Export) hat Vorrang vor Health Connect.
  */
 export function canAutomaticSourceOverwrite(
   currentSource: DataSourceType | undefined,
@@ -250,7 +250,7 @@ export function canAutomaticSourceOverwrite(
   if (currentSource === 'manual') {
     return false;
   }
-  if (currentSource === 'health_connect' && incomingSource === 'xiaomi_csv') {
+  if (currentSource === 'xiaomi_csv' && incomingSource === 'health_connect') {
     return false;
   }
   return true;

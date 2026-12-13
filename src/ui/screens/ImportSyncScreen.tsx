@@ -268,11 +268,9 @@ export function ImportSyncScreen({
               <span className="font-mono text-ink">
                 …_hlth_center_fitness_data.csv
               </span>
-              . <span className="font-mono text-ink">sleep</span> (inkl.{' '}
-              <span className="font-mono text-ink">avg_hrv</span>),{' '}
-              <span className="font-mono text-ink">resting_heart_rate</span> und{' '}
-              <span className="font-mono text-ink">steps</span> werden gestreamt
-              (Health Connect &amp; manuelle Werte behalten Vorrang).
+              . Exakte Rohdaten für Schritte, Schlaf, Ruhepuls &amp; HRV haben
+              Vorrang vor Health Connect; manuell eingetragene Werte bleiben
+              geschützt.
             </p>
           </div>
         </div>

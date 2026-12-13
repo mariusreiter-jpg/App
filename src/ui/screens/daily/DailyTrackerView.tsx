@@ -1,10 +1,24 @@
-import { useEffect, useState } from 'react';
 import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
+import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
   Clock,
   Dumbbell,
+  GripVertical,
   Minus,
   Plus,
+  RotateCcw,
   Sparkles,
 } from 'lucide-react';
 import { AppCard } from '../../components/AppCard';
@@ -40,6 +54,66 @@ interface DailyTrackerViewProps {
   onResetToAuto: (field: AutoCapableDailyFieldKey) => Promise<void>;
 }
 
+type DailySectionId =
+  | 'weight'
+  | 'nutrition'
+  | 'activity'
+  | 'sleep'
+  | 'biofeedback'
+  | 'biometry'
+  | 'training';
+
+const DEFAULT_SECTION_ORDER: DailySectionId[] = [
+  'weight',
+  'nutrition',
+  'activity',
+  'sleep',
+  'biofeedback',
+  'biometry',
+  'training',
+];
+
+const SECTION_LABELS: Record<DailySectionId, string> = {
+  weight: 'Körpergewicht & Wiegezeit',
+  nutrition: 'Ernährung',
+  activity: 'Aktivität',
+  sleep: 'Schlaf',
+  biofeedback: 'Biofeedback',
+  biometry: 'Biometrie',
+  training: 'Trainingstag starten',
+};
+
+const SECTION_ORDER_STORAGE_KEY = 'eisen_daily_section_order_v1';
+
+function readStoredSectionOrder(): DailySectionId[] {
+  try {
+    const raw = localStorage.getItem(SECTION_ORDER_STORAGE_KEY);
+    if (!raw) return [...DEFAULT_SECTION_ORDER];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_SECTION_ORDER];
+    const validSet = new Set<DailySectionId>(DEFAULT_SECTION_ORDER);
+    const cleaned = parsed.filter(
+      (id): id is DailySectionId =>
+        typeof id === 'string' && validSet.has(id as DailySectionId)
+    );
+    const unique = Array.from(new Set(cleaned));
+    for (const defId of DEFAULT_SECTION_ORDER) {
+      if (!unique.includes(defId)) unique.push(defId);
+    }
+    return unique;
+  } catch {
+    return [...DEFAULT_SECTION_ORDER];
+  }
+}
+
+function saveSectionOrder(order: DailySectionId[]): void {
+  try {
+    localStorage.setItem(SECTION_ORDER_STORAGE_KEY, JSON.stringify(order));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function getScoreTextColor(score: number, inverted = false): string {
   const effective = inverted ? 6 - Math.round(score) : Math.round(score);
   switch (effective) {
@@ -57,9 +131,10 @@ function getScoreTextColor(score: number, inverted = false): string {
 }
 
 /**
- * Tagesansicht im freigegebenen kompakten Design (Variante B, SPEC Abschnitt 5)
- * in den 5 Tabellen-Abschnitten laut SPEC 3.7, 3.9 & 3.10:
- * Körpergewicht & Wiegezeit, Ernährung, Aktivität, Schlaf, Biofeedback, Biometrie.
+ * Tagesansicht kompakt & Smartphone-optimiert mit frei sortierbaren Bereichen:
+ * - Keine abgeschnittenen Labels oder überstehenden Status-Badges auf kleinen Displays
+ * - Alle Bereiche (Gewicht, Ernährung, Aktivität, Schlaf, Biofeedback, Biometrie, Training)
+ *   per Drag & Drop oder ↑/↓ frei anordnen
  */
 export function DailyTrackerView({
   log,
@@ -72,6 +147,22 @@ export function DailyTrackerView({
   onSavePatch,
   onResetToAuto,
 }: DailyTrackerViewProps) {
+  const [sectionOrder, setSectionOrder] = useState<DailySectionId[]>(() =>
+    readStoredSectionOrder()
+  );
+  const [reorderMode, setReorderMode] = useState(false);
+
+  // Live-Finger-Tracking für Drag & Drop im Sortiermodus (offsetTop + window-Listener)
+  const [draggingSection, setDraggingSection] = useState<DailySectionId | null>(
+    null
+  );
+  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
+  const draggingSectionRef = useRef<DailySectionId | null>(null);
+  const grabOffsetYRef = useRef<number>(0);
+  const pointerYRef = useRef<number>(0);
+  const reorderListRef = useRef<HTMLDivElement | null>(null);
+  const reorderRowRefs = useRef<Map<DailySectionId, HTMLDivElement>>(new Map());
+
   // Lokale Entwurfs-Strings für saubere deutsche Komma- & Texteingabe (onBlur / Enter speichern)
   const [weightInput, setWeightInput] = useState('');
   const [weighTimeInput, setWeighTimeInput] = useState('');
@@ -134,6 +225,133 @@ export function DailyTrackerView({
     );
   }, [log]);
 
+  const updateOrder = (next: DailySectionId[]) => {
+    setSectionOrder(next);
+    saveSectionOrder(next);
+  };
+
+  const moveSection = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= sectionOrder.length) return;
+    const copy = [...sectionOrder];
+    const [item] = copy.splice(index, 1);
+    copy.splice(target, 0, item);
+    updateOrder(copy);
+  };
+
+  const syncSectionDragOffset = useCallback(
+    (id: DailySectionId, pointerY: number) => {
+      const listEl = reorderListRef.current;
+      const rowEl = reorderRowRefs.current.get(id);
+      if (!listEl || !rowEl) return;
+      const listTop = listEl.getBoundingClientRect().top;
+      const naturalTop = listTop + rowEl.offsetTop;
+      const rawOffset = pointerY - grabOffsetYRef.current - naturalTop;
+      const minOffset = -rowEl.offsetTop - 20;
+      const maxOffset =
+        listEl.offsetHeight - rowEl.offsetTop - rowEl.offsetHeight + 20;
+      const clamped = Math.max(minOffset, Math.min(maxOffset, rawOffset));
+      setDragOffsetY(clamped);
+    },
+    []
+  );
+
+  const handleSectionDragStart = (
+    id: DailySectionId,
+    e: ReactPointerEvent<HTMLElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const listEl = reorderListRef.current;
+    const rowEl = reorderRowRefs.current.get(id);
+    if (listEl && rowEl) {
+      const naturalTop = listEl.getBoundingClientRect().top + rowEl.offsetTop;
+      grabOffsetYRef.current = e.clientY - naturalTop;
+    } else {
+      grabOffsetYRef.current = 24;
+    }
+    pointerYRef.current = e.clientY;
+    draggingSectionRef.current = id;
+    setDraggingSection(id);
+    setDragOffsetY(0);
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try {
+        navigator.vibrate(14);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!draggingSection) return;
+
+    const handleWindowMove = (e: PointerEvent) => {
+      const draggedId = draggingSectionRef.current;
+      if (!draggedId) return;
+      e.preventDefault();
+
+      const pointerY = e.clientY;
+      pointerYRef.current = pointerY;
+      syncSectionDragOffset(draggedId, pointerY);
+
+      const listEl = reorderListRef.current;
+      if (!listEl) return;
+      const listTop = listEl.getBoundingClientRect().top;
+
+      setSectionOrder((prev) => {
+        const fromIdx = prev.findIndex((s) => s === draggedId);
+        if (fromIdx < 0) return prev;
+
+        let targetIdx = fromIdx;
+        for (let i = 0; i < prev.length; i += 1) {
+          if (i === fromIdx) continue;
+          const el = reorderRowRefs.current.get(prev[i]);
+          if (!el) continue;
+          const midY = listTop + el.offsetTop + el.offsetHeight / 2;
+          if (i < fromIdx && pointerY < midY) {
+            targetIdx = i;
+            break;
+          }
+          if (i > fromIdx && pointerY > midY) {
+            targetIdx = i;
+          }
+        }
+
+        if (targetIdx === fromIdx) return prev;
+
+        const copy = [...prev];
+        const [moved] = copy.splice(fromIdx, 1);
+        copy.splice(targetIdx, 0, moved);
+        saveSectionOrder(copy);
+        return copy;
+      });
+    };
+
+    const handleWindowEnd = () => {
+      draggingSectionRef.current = null;
+      setDraggingSection(null);
+      setDragOffsetY(0);
+    };
+
+    window.addEventListener('pointermove', handleWindowMove, { passive: false });
+    window.addEventListener('pointerup', handleWindowEnd);
+    window.addEventListener('pointercancel', handleWindowEnd);
+    window.addEventListener('blur', handleWindowEnd);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowMove);
+      window.removeEventListener('pointerup', handleWindowEnd);
+      window.removeEventListener('pointercancel', handleWindowEnd);
+      window.removeEventListener('blur', handleWindowEnd);
+    };
+  }, [draggingSection, syncSectionDragOffset]);
+
+  // Nach jedem Listen-Tausch vor dem Paint nahtlos am Finger halten (kein Sprung!)
+  useLayoutEffect(() => {
+    if (!draggingSection) return;
+    syncSectionDragOffset(draggingSection, pointerYRef.current);
+  }, [sectionOrder, draggingSection, syncSectionDragOffset]);
+
   const commitWeight = async () => {
     const parsed = parseDeNumberInput(weightInput);
     if (parsed !== null && parsed > 20 && parsed < 300) {
@@ -191,10 +409,9 @@ export function DailyTrackerView({
   const activeDayChoice =
     selectedRotationDayLabel ?? rotationDays[0]?.label ?? 'PUSH A';
 
-  return (
-    <div className="flex flex-col gap-2.5">
-      {/* ===== KÖRPERGEWICHT & WIEGEZEIT (immer manuell, automatische Wiegezeit) ===== */}
-      <AppCard className="p-3">
+  const sectionsMap: Record<DailySectionId, ReactNode> = {
+    weight: (
+      <AppCard key="weight" className="p-2.5 sm:p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-ink-secondary">
             Körpergewicht (kg)
@@ -202,8 +419,8 @@ export function DailyTrackerView({
           <FieldSourceControl source={log.fieldSources.bodyweight_kg} />
         </div>
 
-        <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-surface-elevated px-3 py-1.5 shadow-[var(--shadow-accent-ring)]">
-          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-surface-elevated px-2.5 py-1 shadow-[var(--shadow-accent-ring)]">
+          <div className="flex min-w-0 flex-1 items-baseline gap-1">
             <input
               type="text"
               inputMode="decimal"
@@ -219,11 +436,11 @@ export function DailyTrackerView({
               placeholder={
                 fallbackBodyweightKg !== null
                   ? formatWeightDe(fallbackBodyweightKg)
-                  : 'z. B. 104,4'
+                  : '104,4'
               }
-              className="min-h-[40px] w-full min-w-0 flex-1 bg-transparent font-mono text-2xl font-bold text-ink tabular-nums placeholder:text-ink-muted focus:outline-none"
+              className="min-h-[38px] w-full min-w-0 flex-1 bg-transparent font-mono text-xl font-bold text-ink tabular-nums placeholder:text-ink-muted focus:outline-none sm:text-2xl"
             />
-            <span className="shrink-0 font-mono text-sm font-medium text-ink-secondary">
+            <span className="shrink-0 font-mono text-xs font-medium text-ink-secondary">
               kg
             </span>
           </div>
@@ -233,27 +450,27 @@ export function DailyTrackerView({
               type="button"
               onClick={() => void stepWeight(-0.1)}
               aria-label="Körpergewicht um 0,1 kg verringern"
-              className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-sm)] border border-hairline bg-surface text-ink transition-colors hover:bg-surface-pressed focus-visible:outline-2 focus-visible:outline-accent"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[var(--radius-sm)] border border-hairline bg-surface text-ink transition-colors hover:bg-surface-pressed focus-visible:outline-2 focus-visible:outline-accent"
             >
-              <Minus size={18} />
+              <Minus size={16} />
             </button>
             <button
               type="button"
               onClick={() => void stepWeight(0.1)}
               aria-label="Körpergewicht um 0,1 kg erhöhen"
-              className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft text-accent transition-colors hover:bg-accent hover:text-ink-on-accent focus-visible:outline-2 focus-visible:outline-accent"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-accent-border)] bg-accent-soft text-accent transition-colors hover:bg-accent hover:text-ink-on-accent focus-visible:outline-2 focus-visible:outline-accent"
             >
-              <Plus size={18} />
+              <Plus size={16} />
             </button>
           </div>
         </div>
 
-        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--color-divider)] pt-2">
-          <div className="flex items-center gap-1.5 text-xs text-ink-secondary">
-            <Clock size={13} className="text-ink-muted" aria-hidden="true" />
-            <span>Wiegezeit (auto beim Eintragen)</span>
+        <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--color-divider)] pt-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-ink-secondary">
+            <Clock size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />
+            <span className="truncate">Wiegezeit (auto)</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             {log.fieldSources.weigh_in_time && (
               <SourceIcon source={log.fieldSources.weigh_in_time} />
             )}
@@ -262,18 +479,19 @@ export function DailyTrackerView({
               value={weighTimeInput}
               onChange={(e) => void commitWeighInTime(e.target.value)}
               aria-label="Zeit des Wiegens"
-              className="min-h-[40px] rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2.5 font-mono text-sm font-semibold text-ink tabular-nums focus:border-[var(--color-accent-border)] focus:outline-none"
+              className="min-h-[36px] rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2 font-mono text-xs font-semibold text-ink tabular-nums focus:border-[var(--color-accent-border)] focus:outline-none sm:text-sm"
             />
           </div>
         </div>
       </AppCard>
+    ),
 
-      {/* ===== ABSCHNITT 1: ERNÄHRUNG (GEGESSENE KALORIEN & MAKROS + HUNGER) ===== */}
-      <AppCard className="p-3">
+    nutrition: (
+      <AppCard key="nutrition" className="p-2.5 sm:p-3">
         <div className="mb-1 flex items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-ink">Ernährung</h2>
-            <p className="text-[11px] text-ink-muted">
+            <p className="truncate text-[11px] text-ink-muted">
               Tatsächlich gegessen · Health Connect oder manuell
             </p>
           </div>
@@ -281,13 +499,13 @@ export function DailyTrackerView({
         </div>
 
         {/* Gegessene Kalorien & Makronährstoffe */}
-        <div className="mt-2.5 grid grid-cols-2 gap-2">
+        <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
           {/* Gegessene Kalorien */}
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-calories"
-                className="text-xs font-medium text-ink-secondary"
+                className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-secondary"
               >
                 Gegessen (kcal)
               </label>
@@ -312,20 +530,20 @@ export function DailyTrackerView({
                   void onSavePatch({ caloriesKcal: next });
                 }
               }}
-              placeholder="z. B. 2350"
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              placeholder="2350"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
 
           {/* Eiweiß */}
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-protein"
-                className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
+                className="flex min-w-0 flex-1 items-center gap-1 text-[11px] font-medium text-ink-secondary"
               >
-                <span className="h-2 w-2 rounded-full bg-[#2F80ED]" />
-                <span>Eiweiß (g)</span>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2F80ED]" />
+                <span className="truncate">Eiweiß (g)</span>
               </label>
               <FieldSourceControl
                 source={log.fieldSources.protein_g}
@@ -346,19 +564,19 @@ export function DailyTrackerView({
                   void onSavePatch({ proteinG: next });
                 }
               }}
-              placeholder="z. B. 200"
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              placeholder="200"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
 
           {/* Kohlenhydrate */}
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-carbs"
-                className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
+                className="flex min-w-0 flex-1 items-center gap-1 text-[11px] font-medium text-ink-secondary"
               >
-                <span className="h-2 w-2 shrink-0 rounded-full bg-[#34D399]" />
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34D399]" />
                 <span className="truncate">Kohlenhydrate (g)</span>
               </label>
               <FieldSourceControl
@@ -380,20 +598,20 @@ export function DailyTrackerView({
                   void onSavePatch({ carbsG: next });
                 }
               }}
-              placeholder="z. B. 250"
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              placeholder="250"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
 
           {/* Fett */}
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-fat"
-                className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
+                className="flex min-w-0 flex-1 items-center gap-1 text-[11px] font-medium text-ink-secondary"
               >
-                <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
-                <span>Fett (g)</span>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F59E0B]" />
+                <span className="truncate">Fett (g)</span>
               </label>
               <FieldSourceControl
                 source={log.fieldSources.fat_g}
@@ -414,13 +632,13 @@ export function DailyTrackerView({
                   void onSavePatch({ fatG: next });
                 }
               }}
-              placeholder="z. B. 60"
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              placeholder="60"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
         </div>
 
-        <div className="mt-2.5 border-t border-[var(--color-divider)] pt-1.5">
+        <div className="mt-2 border-t border-[var(--color-divider)] pt-1.5">
           <ScoreSelector
             label="Hunger"
             value={log.hungerScore}
@@ -433,17 +651,17 @@ export function DailyTrackerView({
           />
         </div>
 
-        <div className="mt-2 space-y-2 border-t border-[var(--color-divider)] pt-2.5">
+        <div className="mt-1.5 space-y-1.5 border-t border-[var(--color-divider)] pt-2">
           <div>
             <div className="mb-1 flex items-center justify-between gap-2">
               <label
                 htmlFor="daily-cravings"
-                className="text-xs font-medium text-ink-secondary"
+                className="text-[11px] font-medium text-ink-secondary"
               >
                 Heißhunger
               </label>
               {log.fieldSources.cravings_text && (
-                <SourceIcon source={log.fieldSources.cravings_text} showLabel />
+                <SourceIcon source={log.fieldSources.cravings_text} />
               )}
             </div>
             <input
@@ -458,7 +676,7 @@ export function DailyTrackerView({
                 }
               }}
               placeholder="– (kein Eintrag)"
-              className="min-h-[var(--spacing-touch)] w-full rounded-[var(--radius-control)] border border-hairline bg-surface-elevated px-3 text-sm text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              className="min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2.5 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none sm:text-sm"
             />
           </div>
 
@@ -466,15 +684,12 @@ export function DailyTrackerView({
             <div className="mb-1 flex items-center justify-between gap-2">
               <label
                 htmlFor="daily-offplan"
-                className="text-xs font-medium text-ink-secondary"
+                className="text-[11px] font-medium text-ink-secondary"
               >
                 Außerhalb von Plan Mahlzeiten
               </label>
               {log.fieldSources.off_plan_meals_text && (
-                <SourceIcon
-                  source={log.fieldSources.off_plan_meals_text}
-                  showLabel
-                />
+                <SourceIcon source={log.fieldSources.off_plan_meals_text} />
               )}
             </div>
             <input
@@ -489,7 +704,7 @@ export function DailyTrackerView({
                 }
               }}
               placeholder="– (im Plan)"
-              className="min-h-[var(--spacing-touch)] w-full rounded-[var(--radius-control)] border border-hairline bg-surface-elevated px-3 text-sm text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              className="min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2.5 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none sm:text-sm"
             />
           </div>
 
@@ -497,15 +712,12 @@ export function DailyTrackerView({
             <div className="mb-1 flex items-center justify-between gap-2">
               <label
                 htmlFor="daily-digestion"
-                className="text-xs font-medium text-ink-secondary"
+                className="text-[11px] font-medium text-ink-secondary"
               >
                 Verdauungsprobleme?
               </label>
               {log.fieldSources.digestion_issues_text && (
-                <SourceIcon
-                  source={log.fieldSources.digestion_issues_text}
-                  showLabel
-                />
+                <SourceIcon source={log.fieldSources.digestion_issues_text} />
               )}
             </div>
             <input
@@ -520,23 +732,24 @@ export function DailyTrackerView({
                 }
               }}
               placeholder="– (keine)"
-              className="min-h-[var(--spacing-touch)] w-full rounded-[var(--radius-control)] border border-hairline bg-surface-elevated px-3 text-sm text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              className="min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2.5 text-xs text-ink placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none sm:text-sm"
             />
           </div>
         </div>
       </AppCard>
+    ),
 
-      {/* ===== ABSCHNITT 2: AKTIVITÄT ===== */}
-      <AppCard className="p-3">
+    activity: (
+      <AppCard key="activity" className="p-2.5 sm:p-3">
         <h2 className="text-sm font-semibold text-ink">Aktivität</h2>
 
-        <div className="mt-2.5 grid grid-cols-2 gap-2">
+        <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
           {/* Schritte */}
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-steps"
-                className="text-xs font-medium text-ink-secondary"
+                className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-secondary"
               >
                 Schritte
               </label>
@@ -559,17 +772,17 @@ export function DailyTrackerView({
                   void onSavePatch({ steps: next });
                 }
               }}
-              placeholder="z. B. 12500"
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              placeholder="12500"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
 
           {/* Cardio */}
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-cardio"
-                className="text-xs font-medium text-ink-secondary"
+                className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-secondary"
               >
                 Cardio (min)
               </label>
@@ -592,15 +805,15 @@ export function DailyTrackerView({
                   void onSavePatch({ cardioMinutes: next });
                 }
               }}
-              placeholder="z. B. 25"
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              placeholder="25"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
         </div>
 
-        {/* Einzelne Health-Connect-Trainings des Tages (SPEC 3.7) */}
+        {/* Einzelne Health-Connect-Trainings des Tages */}
         {log.hcExerciseSessions.length > 0 && (
-          <div className="mt-2.5 border-t border-[var(--color-divider)] pt-2.5">
+          <div className="mt-2 border-t border-[var(--color-divider)] pt-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-ink-secondary">
                 Band-Trainings (Health Connect)
@@ -651,8 +864,8 @@ export function DailyTrackerView({
           </div>
         )}
 
-        {/* Automatische Brücke A <-> B: verknüpfte Workouts über daily_log_id */}
-        <div className="mt-2.5 border-t border-[var(--color-divider)] pt-2.5">
+        {/* Verknüpfte Krafttrainings */}
+        <div className="mt-2 border-t border-[var(--color-divider)] pt-2">
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
               <Dumbbell size={13} className="text-accent" aria-hidden="true" />
@@ -670,7 +883,7 @@ export function DailyTrackerView({
           </div>
 
           {dayWorkoutAgg.hasWorkout ? (
-            <div className="mt-1.5 rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-accent-soft p-2.5">
+            <div className="mt-1.5 rounded-[var(--radius-control)] border border-[var(--color-accent-border)] bg-accent-soft p-2">
               <p className="text-sm font-bold text-ink">
                 {dayWorkoutAgg.titlesJoined}
               </p>
@@ -687,16 +900,17 @@ export function DailyTrackerView({
           )}
         </div>
       </AppCard>
+    ),
 
-      {/* ===== ABSCHNITT 3: SCHLAF ===== */}
-      <AppCard className="p-3">
+    sleep: (
+      <AppCard key="sleep" className="p-2.5 sm:p-3">
         <h2 className="text-sm font-semibold text-ink">Schlaf</h2>
 
         {/* Schlafdauer */}
-        <div className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+        <div className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-ink-secondary">
-              Schlafdauer (std:min)
+            <span className="text-[11px] font-medium text-ink-secondary">
+              Schlafdauer (Std : Min)
             </span>
             <FieldSourceControl
               source={log.fieldSources.sleep_duration_minutes}
@@ -706,7 +920,7 @@ export function DailyTrackerView({
             />
           </div>
 
-          <div className="mt-1.5 flex items-center gap-2">
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1">
               <input
                 type="text"
@@ -718,7 +932,7 @@ export function DailyTrackerView({
                 onBlur={() => void commitSleepDuration(sleepHoursInput, sleepMinsInput)}
                 aria-label="Schlafdauer Stunden"
                 placeholder="08"
-                className="min-h-[44px] w-14 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-center font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                className="min-h-[38px] w-12 rounded-[var(--radius-sm)] border border-hairline bg-surface px-1.5 text-center font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
               />
               <span className="font-mono text-sm font-bold text-ink-muted">:</span>
               <input
@@ -731,9 +945,9 @@ export function DailyTrackerView({
                 onBlur={() => void commitSleepDuration(sleepHoursInput, sleepMinsInput)}
                 aria-label="Schlafdauer Minuten"
                 placeholder="00"
-                className="min-h-[44px] w-14 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-center font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                className="min-h-[38px] w-12 rounded-[var(--radius-sm)] border border-hairline bg-surface px-1.5 text-center font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
               />
-              <span className="ml-1 text-xs text-ink-muted">Std</span>
+              <span className="ml-0.5 text-xs text-ink-muted">Std</span>
             </div>
 
             {computedSleepFromTimes !== null &&
@@ -745,7 +959,7 @@ export function DailyTrackerView({
                       sleepDurationMinutes: computedSleepFromTimes,
                     })
                   }
-                  className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-[11px] font-semibold text-accent-secondary hover:border-accent-secondary hover:text-ink"
+                  className="ml-auto inline-flex min-h-[34px] items-center gap-1 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-[11px] font-semibold text-accent-secondary hover:border-accent-secondary hover:text-ink"
                 >
                   <Sparkles size={12} aria-hidden="true" />
                   <span>
@@ -757,12 +971,12 @@ export function DailyTrackerView({
         </div>
 
         {/* Schlafenszeit & Weckzeit */}
-        <div className="mt-2 grid grid-cols-2 gap-2">
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+        <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:gap-2">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-bedtime"
-                className="text-xs font-medium text-ink-secondary"
+                className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-secondary"
               >
                 Schlafenszeit
               </label>
@@ -782,15 +996,15 @@ export function DailyTrackerView({
                 setBedtimeInput(val);
                 void onSavePatch({ bedtime: val || null });
               }}
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-sm font-bold text-ink tabular-nums focus:border-[var(--color-accent-border)] focus:outline-none"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
 
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-waketime"
-                className="text-xs font-medium text-ink-secondary"
+                className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-secondary"
               >
                 Weckzeit
               </label>
@@ -810,16 +1024,13 @@ export function DailyTrackerView({
                 setWaketimeInput(val);
                 void onSavePatch({ waketime: val || null });
               }}
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-sm font-bold text-ink tabular-nums focus:border-[var(--color-accent-border)] focus:outline-none"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
         </div>
 
         {/* Schlafqualität */}
-        <div className="mt-2 border-t border-[var(--color-divider)] pt-1.5">
-          <div className="flex items-center justify-end">
-            <FieldSourceControl source={log.fieldSources.sleep_quality_score} />
-          </div>
+        <div className="mt-2 border-t border-[var(--color-divider)] pt-1">
           <ScoreSelector
             label="Schlafqualität"
             value={log.sleepQualityScore}
@@ -830,9 +1041,10 @@ export function DailyTrackerView({
           />
         </div>
       </AppCard>
+    ),
 
-      {/* ===== ABSCHNITT 4: BIOFEEDBACK ===== */}
-      <AppCard className="p-3">
+    biofeedback: (
+      <AppCard key="biofeedback" className="p-2.5 sm:p-3">
         <div className="mb-1 flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-ink">Biofeedback</h2>
           <SourceIcon source="manual" showLabel />
@@ -876,15 +1088,15 @@ export function DailyTrackerView({
         </div>
 
         <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--color-divider)] pt-2">
-          <div>
-            <span className="block text-sm font-medium text-ink">
+          <div className="min-w-0">
+            <span className="block text-xs font-semibold text-ink sm:text-sm">
               Muskelkater
             </span>
-            <span className="block text-[11px] text-ink-muted">
+            <span className="block text-[10px] text-ink-muted">
               Erneut tippen leert Auswahl
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid shrink-0 grid-cols-2 gap-1.5">
             {(['Nein', 'Ja'] as const).map((choice: SorenessValue) => {
               const active = log.soreness === choice;
               return (
@@ -896,7 +1108,7 @@ export function DailyTrackerView({
                       soreness: active ? null : choice,
                     })
                   }
-                  className={`min-h-[var(--spacing-touch)] min-w-[68px] rounded-[var(--radius-control)] border px-3 text-sm font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                  className={`min-h-[38px] min-w-[60px] rounded-[var(--radius-sm)] border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent sm:text-sm ${
                     active
                       ? choice === 'Ja'
                         ? 'border-score-2 bg-surface-pressed text-score-2'
@@ -911,18 +1123,19 @@ export function DailyTrackerView({
           </div>
         </div>
       </AppCard>
+    ),
 
-      {/* ===== ABSCHNITT 5: BIOMETRIE ===== */}
-      <AppCard className="p-3">
+    biometry: (
+      <AppCard key="biometry" className="p-2.5 sm:p-3">
         <h2 className="text-sm font-semibold text-ink">Biometrie</h2>
 
-        <div className="mt-2.5 grid grid-cols-2 gap-2">
+        <div className="mt-2 grid grid-cols-2 gap-1.5 sm:gap-2">
           {/* Ruhepuls */}
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-rhr"
-                className="text-xs font-medium text-ink-secondary"
+                className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-secondary"
               >
                 Ruhepuls (bpm)
               </label>
@@ -945,17 +1158,17 @@ export function DailyTrackerView({
                   void onSavePatch({ restingHrBpm: next });
                 }
               }}
-              placeholder="z. B. 54"
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              placeholder="54"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
 
           {/* HRV */}
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-1">
               <label
                 htmlFor="daily-hrv"
-                className="text-xs font-medium text-ink-secondary"
+                className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-secondary"
               >
                 HRV (ms)
               </label>
@@ -978,17 +1191,17 @@ export function DailyTrackerView({
                   void onSavePatch({ hrvMs: next });
                 }
               }}
-              placeholder="z. B. 48"
-              className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+              placeholder="48"
+              className="mt-1.5 min-h-[38px] w-full rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
             />
           </div>
         </div>
 
-        {/* Blutdruck sys/dia & Nüchternblutzucker */}
-        <div className="mt-2 grid grid-cols-1 gap-2">
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+        {/* Blutdruck & Blutzucker */}
+        <div className="mt-1.5 grid grid-cols-1 gap-1.5 sm:gap-2">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-ink-secondary">
+              <span className="truncate text-[11px] font-medium text-ink-secondary">
                 Blutdruck (sys / dia mmHg)
               </span>
               <FieldSourceControl
@@ -997,7 +1210,7 @@ export function DailyTrackerView({
                 }
               />
             </div>
-            <div className="mt-1.5 flex items-center gap-2">
+            <div className="mt-1.5 flex items-center gap-1.5">
               <input
                 type="text"
                 inputMode="numeric"
@@ -1013,9 +1226,9 @@ export function DailyTrackerView({
                 }}
                 aria-label="Blutdruck systolisch"
                 placeholder="122"
-                className="min-h-[44px] w-20 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-center font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                className="min-h-[38px] w-16 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-center font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
               />
-              <span className="font-mono text-base font-bold text-ink-muted">/</span>
+              <span className="font-mono text-sm font-bold text-ink-muted">/</span>
               <input
                 type="text"
                 inputMode="numeric"
@@ -1031,9 +1244,9 @@ export function DailyTrackerView({
                 }}
                 aria-label="Blutdruck diastolisch"
                 placeholder="72"
-                className="min-h-[44px] w-20 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 text-center font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                className="min-h-[38px] w-16 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 text-center font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
               />
-              <span className="ml-auto font-mono text-xs text-ink-muted tabular-nums">
+              <span className="ml-auto font-mono text-[11px] text-ink-muted tabular-nums">
                 {log.bpSystolic !== null && log.bpDiastolic !== null
                   ? `${log.bpSystolic}/${log.bpDiastolic} mmHg`
                   : 'mmHg'}
@@ -1041,11 +1254,11 @@ export function DailyTrackerView({
             </div>
           </div>
 
-          <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-elevated p-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="daily-glucose"
-                className="text-xs font-medium text-ink-secondary"
+                className="truncate text-[11px] font-medium text-ink-secondary"
               >
                 Nüchternblutzucker ({glucoseUnit})
               </label>
@@ -1064,8 +1277,8 @@ export function DailyTrackerView({
                     void onSavePatch({ bloodGlucose: next });
                   }
                 }}
-                placeholder={glucoseUnit === 'mmol/L' ? 'z. B. 4,9' : 'z. B. 88'}
-                className="min-h-[44px] w-28 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2.5 font-mono text-base font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
+                placeholder={glucoseUnit === 'mmol/L' ? '4,9' : '88'}
+                className="min-h-[38px] w-24 rounded-[var(--radius-sm)] border border-hairline bg-surface px-2 font-mono text-sm font-bold text-ink tabular-nums placeholder:text-ink-muted focus:border-[var(--color-accent-border)] focus:outline-none"
               />
               <span className="font-mono text-xs font-medium text-ink-secondary">
                 {glucoseUnit}
@@ -1074,17 +1287,16 @@ export function DailyTrackerView({
           </div>
         </div>
       </AppCard>
+    ),
 
-      {/* ===== UNTERES DRITTEL: SCHNELLSTART TRAININGSEINHEIT (echte SQLite-Trainingstage) ===== */}
-      {rotationDays.length > 0 && (
-        <AppCard className="p-3">
+    training:
+      rotationDays.length > 0 ? (
+        <AppCard key="training" className="p-2.5 sm:p-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-ink">
               Trainingstag starten
             </h2>
-            <span className="text-[11px] text-ink-muted">
-              Freie Auswahl
-            </span>
+            <span className="text-[11px] text-ink-muted">Freie Auswahl</span>
           </div>
 
           <div className="mt-2 grid grid-cols-3 gap-1.5">
@@ -1095,7 +1307,7 @@ export function DailyTrackerView({
                   key={day.id}
                   type="button"
                   onClick={() => onSelectRotationDayLabel(day.label)}
-                  className={`min-h-[var(--spacing-touch)] truncate rounded-[var(--radius-control)] border px-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                  className={`min-h-[40px] truncate rounded-[var(--radius-sm)] border px-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
                     active
                       ? 'border-[var(--color-accent-border)] bg-accent-soft text-ink shadow-[var(--shadow-accent-ring)]'
                       : 'border-hairline bg-surface-elevated text-ink-secondary hover:text-ink'
@@ -1110,18 +1322,139 @@ export function DailyTrackerView({
           <button
             type="button"
             onClick={onStartWorkout}
-            className="relative mt-3 flex min-h-[var(--spacing-touch-lg)] w-full items-center justify-center rounded-[var(--radius-control)] bg-accent px-12 text-sm font-bold tracking-wide text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="relative mt-2.5 flex min-h-[46px] w-full items-center justify-center rounded-[var(--radius-control)] bg-accent px-10 text-sm font-bold tracking-wide text-ink-on-accent shadow-[var(--shadow-accent-cta)] transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             <span className="truncate whitespace-nowrap">
               {activeDayChoice} öffnen
             </span>
             <ArrowRight
-              size={18}
+              size={17}
               strokeWidth={2.5}
-              className="absolute right-4 shrink-0"
+              className="absolute right-3.5 shrink-0"
             />
           </button>
         </AppCard>
+      ) : null,
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      {/* Kompakter Reihenfolge-Umschalter */}
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <span className="text-[11px] font-medium text-ink-muted">
+          {reorderMode
+            ? 'Bereiche ziehen oder mit Pfeilen ordnen'
+            : 'Tagesbereiche'}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {reorderMode && (
+            <button
+              type="button"
+              onClick={() => updateOrder([...DEFAULT_SECTION_ORDER])}
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-[8px] border border-hairline bg-surface px-2 text-[11px] font-semibold text-ink-secondary hover:text-white"
+            >
+              <RotateCcw size={11} aria-hidden="true" />
+              <span>Standard</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setReorderMode((v) => !v)}
+            className={`inline-flex min-h-[30px] items-center gap-1 rounded-[8px] border px-2.5 text-[11px] font-semibold transition-colors ${
+              reorderMode
+                ? 'border-[var(--color-accent-border)] bg-accent text-white'
+                : 'border-hairline bg-surface text-ink-secondary hover:text-white'
+            }`}
+          >
+            {reorderMode ? (
+              <>
+                <Check size={12} aria-hidden="true" />
+                <span>Fertig</span>
+              </>
+            ) : (
+              <>
+                <ArrowUpDown size={12} aria-hidden="true" />
+                <span>Reihenfolge</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {reorderMode ? (
+        <div
+          ref={reorderListRef}
+          className={`relative flex flex-col gap-2 ${
+            draggingSection ? 'touch-none' : ''
+          }`}
+        >
+          {sectionOrder.map((secId, idx) => {
+            if (secId === 'training' && rotationDays.length === 0) return null;
+            const isDragging = draggingSection === secId;
+            return (
+              <div
+                key={secId}
+                ref={(el) => {
+                  if (el) reorderRowRefs.current.set(secId, el);
+                  else reorderRowRefs.current.delete(secId);
+                }}
+                style={
+                  isDragging
+                    ? {
+                        transform: `translate3d(0, ${dragOffsetY}px, 0) scale(1.02)`,
+                        zIndex: 30,
+                      }
+                    : undefined
+                }
+                className={`relative flex items-center justify-between gap-2 rounded-[14px] border px-2.5 py-2 select-none ${
+                  isDragging
+                    ? 'border-accent bg-surface-elevated shadow-[0_14px_34px_rgba(0,0,0,0.85)] ring-2 ring-accent/70'
+                    : 'border-hairline bg-surface transition-transform duration-150'
+                }`}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => handleSectionDragStart(secId, e)}
+                    aria-label={`${SECTION_LABELS[secId]} ziehen`}
+                    className="flex h-9 w-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-[8px] bg-white/[0.06] text-ink-secondary active:cursor-grabbing active:bg-accent/25 active:text-accent"
+                  >
+                    <GripVertical size={16} />
+                  </button>
+                  <span className="w-5 shrink-0 font-mono text-xs font-bold text-accent tabular-nums">
+                    {idx + 1}.
+                  </span>
+                  <span className="truncate text-sm font-semibold text-white">
+                    {SECTION_LABELS[secId]}
+                  </span>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => moveSection(idx, -1)}
+                    aria-label={`${SECTION_LABELS[secId]} nach oben`}
+                    className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-hairline bg-surface-elevated text-ink disabled:opacity-25"
+                  >
+                    <ArrowUp size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === sectionOrder.length - 1}
+                    onClick={() => moveSection(idx, 1)}
+                    aria-label={`${SECTION_LABELS[secId]} nach unten`}
+                    className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-hairline bg-surface-elevated text-ink disabled:opacity-25"
+                  >
+                    <ArrowDown size={15} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        sectionOrder.map((secId) => sectionsMap[secId])
       )}
     </div>
   );

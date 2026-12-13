@@ -391,7 +391,7 @@ export async function saveManualDailyPatch(
  * Definierte Service-Schicht Bereich C -> Bereich B (SPEC 2, 3.8 #5, 3.9):
  * - Speichert eingehende automatische Werte (Health Connect / Xiaomi-CSV) im Auto-Cache.
  * - Überschreibt NIEMALS Felder mit Quelle `manual`.
- * - Health Connect hat Vorrang vor Xiaomi-CSV.
+ * - Xiaomi-CSV hat Vorrang vor Health Connect (exakte Rohdaten aus wöchentlichem Export).
  */
 export function applyAutomaticFieldUpdatesSync(
   db: Database,
@@ -422,12 +422,12 @@ export function applyAutomaticFieldUpdatesSync(
     if (!AUTO_CAPABLE_DAILY_FIELDS.has(field)) continue;
     if (rawValue === undefined || rawValue === null) continue;
 
-    // Auto-Cache aktualisieren (HC hat Vorrang vor Xiaomi-CSV auch im Cache)
+    // Auto-Cache aktualisieren (Xiaomi-CSV hat Vorrang vor Health Connect auch im Cache)
     const cached = nextAutoCache[field];
     if (
       !cached ||
       cached.source === incomingSource ||
-      incomingSource === 'health_connect'
+      incomingSource === 'xiaomi_csv'
     ) {
       nextAutoCache[field] = {
         source: incomingSource,

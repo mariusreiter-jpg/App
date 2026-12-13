@@ -322,6 +322,157 @@ export async function deleteRotationDay(dayId: number): Promise<void> {
   await persistLocalSqliteDb();
 }
 
+export async function reorderRotationDays(
+  programId: number,
+  orderedDayIds: number[]
+): Promise<void> {
+  if (orderedDayIds.length === 0) return;
+  const db = await getLocalSqliteDb();
+  db.run('BEGIN TRANSACTION');
+  try {
+    // Phase 1: negative temporäre Indizes, um UNIQUE(program_id, day_index) sauber zu umgehen
+    orderedDayIds.forEach((dayId, idx) => {
+      db.run(
+        'UPDATE rotation_days SET day_index = ? WHERE id = ? AND program_id = ?',
+        [-(idx + 1), dayId, programId]
+      );
+    });
+    // Phase 2: endgültige Reihenfolge 1..N setzen
+    orderedDayIds.forEach((dayId, idx) => {
+      db.run(
+        'UPDATE rotation_days SET day_index = ? WHERE id = ? AND program_id = ?',
+        [idx + 1, dayId, programId]
+      );
+    });
+    db.run('COMMIT');
+    await persistLocalSqliteDb();
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
+export interface EditableTemplateExerciseInput {
+  templateItemId?: number | null;
+  exerciseId: number;
+  targetSets: number;
+  repMin: number | null;
+  repMax: number | null;
+}
+
+export async function updateTemplateExercises(
+  templateId: number,
+  items: EditableTemplateExerciseInput[]
+): Promise<void> {
+  const db = await getLocalSqliteDb();
+  db.run('BEGIN TRANSACTION');
+  try {
+    const existingRes = db.exec(
+      `SELECT id, exercise_id, target_sets, rep_min, rep_max, set_scheme_json
+       FROM template_items
+       WHERE template_id = ?`,
+      [templateId]
+    );
+
+    const existingMap = new Map<
+      number,
+      {
+        exerciseId: number;
+        targetSets: number;
+        repMin: number | null;
+        repMax: number | null;
+        setSchemeJson: string | null;
+      }
+    >();
+    for (const r of existingRes[0]?.values ?? []) {
+      existingMap.set(Number(r[0]), {
+        exerciseId: Number(r[1]),
+        targetSets: Number(r[2]),
+        repMin: r[3] !== null && r[3] !== undefined ? Number(r[3]) : null,
+        repMax: r[4] !== null && r[4] !== undefined ? Number(r[4]) : null,
+        setSchemeJson: r[5] ? String(r[5]) : null,
+      });
+    }
+
+    const keptIds = new Set<number>();
+    items.forEach((item, idx) => {
+      const order = idx + 1;
+      const safeSets = Math.max(1, Math.min(12, Math.round(item.targetSets)));
+      const safeMin =
+        item.repMin !== null && Number.isFinite(item.repMin) && item.repMin > 0
+          ? Math.round(item.repMin)
+          : null;
+      const safeMax =
+        item.repMax !== null && Number.isFinite(item.repMax) && item.repMax > 0
+          ? Math.round(item.repMax)
+          : null;
+
+      if (item.templateItemId && existingMap.has(item.templateItemId)) {
+        const prev = existingMap.get(item.templateItemId)!;
+        keptIds.add(item.templateItemId);
+
+        const exerciseChanged = prev.exerciseId !== item.exerciseId;
+        const targetsChanged =
+          exerciseChanged ||
+          prev.targetSets !== safeSets ||
+          prev.repMin !== safeMin ||
+          prev.repMax !== safeMax;
+
+        db.run(
+          `UPDATE template_items
+           SET item_order = ?,
+               exercise_id = ?,
+               default_setup_id = CASE WHEN ? = 1 THEN NULL ELSE default_setup_id END,
+               target_sets = ?,
+               rep_min = ?,
+               rep_max = ?,
+               set_scheme_json = ?
+           WHERE id = ? AND template_id = ?`,
+          [
+            order,
+            item.exerciseId,
+            exerciseChanged ? 1 : 0,
+            safeSets,
+            safeMin,
+            safeMax,
+            targetsChanged ? null : prev.setSchemeJson,
+            item.templateItemId,
+            templateId,
+          ]
+        );
+      } else {
+        db.run(
+          `INSERT INTO template_items (
+            template_id, item_order, exercise_id, default_setup_id,
+            target_sets, rep_min, rep_max, set_scheme_json,
+            rest_min_seconds, rest_max_seconds, cues, video_url
+          ) VALUES (?, ?, ?, NULL, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)`,
+          [templateId, order, item.exerciseId, safeSets, safeMin, safeMax]
+        );
+      }
+    });
+
+    for (const existingId of existingMap.keys()) {
+      if (!keptIds.has(existingId)) {
+        db.run(
+          'UPDATE workout_sets SET template_item_id = NULL WHERE template_item_id = ?',
+          [existingId]
+        );
+        db.run('DELETE FROM template_items WHERE id = ? AND template_id = ?', [
+          existingId,
+          templateId,
+        ]);
+      }
+    }
+
+    db.run('COMMIT');
+    await persistLocalSqliteDb();
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
 export async function updateTemplateItemVideoUrl(
   templateItemId: number,
   videoUrl: string | null

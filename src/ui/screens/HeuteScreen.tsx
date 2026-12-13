@@ -465,15 +465,15 @@ export function HeuteScreen({
             }
             className="mt-3 block w-full rounded-[12px] border-t border-white/10 pt-2.5 text-left transition-opacity active:opacity-80"
           >
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)] gap-1.5">
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#2F80ED]" />
-                  <span className="truncate text-[11px] text-ink-secondary">
+                <div className="flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2F80ED]" />
+                  <span className="truncate text-[10px] text-ink-secondary sm:text-[11px]">
                     {macroLabels.protein}
                   </span>
                 </div>
-                <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
+                <p className="mt-0.5 font-mono text-xs font-bold text-white tabular-nums sm:text-sm">
                   {shownProtein !== null ? `${Math.round(shownProtein)} g` : '– g'}
                   {macroShares && (
                     <span className="ml-1 text-[10px] font-medium text-ink-muted">
@@ -484,13 +484,13 @@ export function HeuteScreen({
               </div>
 
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#34D399]" />
-                  <span className="truncate text-[11px] text-ink-secondary">
+                <div className="flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34D399]" />
+                  <span className="truncate text-[10px] text-ink-secondary sm:text-[11px]">
                     {macroLabels.carbs}
                   </span>
                 </div>
-                <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
+                <p className="mt-0.5 font-mono text-xs font-bold text-white tabular-nums sm:text-sm">
                   {shownCarbs !== null ? `${Math.round(shownCarbs)} g` : '– g'}
                   {macroShares && (
                     <span className="ml-1 text-[10px] font-medium text-ink-muted">
@@ -502,9 +502,9 @@ export function HeuteScreen({
 
               <div className="min-w-0">
                 <div className="flex items-center justify-between gap-1">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#F59E0B]" />
-                    <span className="truncate text-[11px] text-ink-secondary">
+                  <div className="flex min-w-0 items-center gap-1">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F59E0B]" />
+                    <span className="truncate text-[10px] text-ink-secondary sm:text-[11px]">
                       {macroLabels.fat}
                     </span>
                   </div>
@@ -512,7 +512,7 @@ export function HeuteScreen({
                     {macroLang}
                   </span>
                 </div>
-                <p className="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
+                <p className="mt-0.5 font-mono text-xs font-bold text-white tabular-nums sm:text-sm">
                   {shownFat !== null ? `${Math.round(shownFat)} g` : '– g'}
                   {macroShares && (
                     <span className="ml-1 text-[10px] font-medium text-ink-muted">

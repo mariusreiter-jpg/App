@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   ChevronDown,
   ChevronUp,
@@ -48,11 +51,16 @@ import {
   getProgramPlanById,
   getRecentCompletedWorkouts,
   listAllTrainingSplits,
+  reorderRotationDays,
   startWorkoutSession,
   updateFullTrainingSplit,
   updateRotationDay,
+  updateTemplateExercises,
 } from '../../data/workout/workoutRepository';
-import { DayBuilderSheet } from './training/DayBuilderSheet';
+import {
+  DayBuilderSheet,
+  type DayBuilderSavePayload,
+} from './training/DayBuilderSheet';
 import { SplitBuilderSheet } from './training/SplitBuilderSheet';
 import {
   ActiveWorkoutView,
@@ -281,6 +289,7 @@ export function TrainingScreen({
   const [allExercises, setAllExercises] = useState<ExerciseRecord[]>([]);
   const [machines, setMachines] = useState<MachineRecord[]>([]);
   const [expandedDayId, setExpandedDayId] = useState<number | null>(null);
+  const [reorderDaysMode, setReorderDaysMode] = useState(false);
   const [plateCalcOpen, setPlateCalcOpen] = useState(false);
   const [busySplitActionId, setBusySplitActionId] = useState<string | null>(null);
   const [confirmDeleteSplitId, setConfirmDeleteSplitId] = useState<number | null>(
@@ -362,6 +371,7 @@ export function TrainingScreen({
       for (const item of tmpl.items) {
         slots.push({
           slotKey: `item-${item.id}-${slots.length}`,
+          templateId: tmpl.id,
           templateItemId: item.id,
           templateName: tmpl.name,
           exerciseId: item.exerciseId,
@@ -393,20 +403,56 @@ export function TrainingScreen({
     setActiveSession({ workout, slots: [] });
   };
 
-  const handleSaveDay = async (
-    label: string,
-    templateIds: number[],
-    editingDayId?: number
-  ) => {
+  const handleSaveDay = async (payload: DayBuilderSavePayload) => {
     if (!plan) return;
-    if (editingDayId) {
-      await updateRotationDay(editingDayId, label, templateIds);
+    for (const upd of payload.templateUpdates) {
+      await updateTemplateExercises(upd.templateId, upd.items);
+    }
+    if (payload.editingDayId) {
+      await updateRotationDay(
+        payload.editingDayId,
+        payload.label,
+        payload.templateIds
+      );
     } else {
-      await createRotationDay(plan.program.id, label, templateIds);
+      await createRotationDay(
+        plan.program.id,
+        payload.label,
+        payload.templateIds
+      );
     }
     await reloadPlan();
     onDataChanged();
     setBuilderState({ open: false });
+  };
+
+  const handleMoveRotationDay = async (dayIdx: number, delta: -1 | 1) => {
+    if (!plan) return;
+    const targetIdx = dayIdx + delta;
+    if (targetIdx < 0 || targetIdx >= plan.rotationDays.length) return;
+    const reordered = [...plan.rotationDays];
+    const [moved] = reordered.splice(dayIdx, 1);
+    reordered.splice(targetIdx, 0, moved);
+
+    // Sofort optimistisch aktualisieren und dauerhaft in SQLite sichern
+    setPlan({
+      ...plan,
+      rotationDays: reordered.map((d, idx) => ({ ...d, dayIndex: idx + 1 })),
+    });
+    try {
+      await reorderRotationDays(
+        plan.program.id,
+        reordered.map((d) => d.id)
+      );
+      onDataChanged();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Reihenfolge konnte nicht gespeichert werden.'
+      );
+      await reloadPlan();
+    }
   };
 
   const handleDeleteDay = async (dayId: number) => {
@@ -559,12 +605,14 @@ export function TrainingScreen({
     );
   }
 
-  // Trainingstag aus Blöcken zusammenstellen
+  // Trainingstag aus Blöcken zusammenstellen & Übungen direkt bearbeiten
   if (builderState.open && plan) {
     return (
       <DayBuilderSheet
         templates={plan.templates}
         editingDay={builderState.editingDay}
+        muscleGroups={muscleGroups}
+        allExercises={allExercises}
         onSave={handleSaveDay}
         onDelete={handleDeleteDay}
         onCancel={() => setBuilderState({ open: false })}
@@ -655,6 +703,31 @@ export function TrainingScreen({
 
       {subView === 'start' ? (
         <>
+          {plan && plan.rotationDays.length > 1 && (
+            <div className="mb-2.5 flex items-center justify-between gap-2 px-0.5">
+              <span className="text-[11px] font-medium text-ink-muted">
+                {reorderDaysMode
+                  ? 'Tippe ↑ / ↓, um die Trainingstage zu sortieren.'
+                  : `${plan.rotationDays.length} Trainingstage im aktiven Split`}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setReorderDaysMode((v) => !v);
+                  setExpandedDayId(null);
+                }}
+                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-[11px] font-semibold transition-colors ${
+                  reorderDaysMode
+                    ? 'border-[var(--color-accent-border)] bg-accent text-white'
+                    : 'border-hairline bg-surface text-ink-secondary hover:text-white'
+                }`}
+              >
+                <ArrowUpDown size={13} aria-hidden="true" />
+                <span>{reorderDaysMode ? 'Fertig' : 'Reihenfolge'}</span>
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-1 flex-col gap-3">
             {loading && !plan ? (
               <AppCard>
@@ -663,8 +736,8 @@ export function TrainingScreen({
                 </p>
               </AppCard>
             ) : (
-              plan?.rotationDays.map((day) => {
-                const expanded = expandedDayId === day.id;
+              plan?.rotationDays.map((day, dayIdx) => {
+                const expanded = !reorderDaysMode && expandedDayId === day.id;
                 const totalExercises = day.templates.reduce(
                   (sum, t) => sum + t.items.length,
                   0
@@ -679,10 +752,18 @@ export function TrainingScreen({
                     : 'Kein Block zugeordnet';
 
                 return (
-                  <AppCard key={day.id} className="overflow-hidden p-0">
+                  <AppCard
+                    key={day.id}
+                    className={`overflow-hidden p-0 ${
+                      reorderDaysMode
+                        ? 'border-[var(--color-accent-border)]/45'
+                        : ''
+                    }`}
+                  >
                     <div className="flex items-center gap-2 p-3">
                       <button
                         type="button"
+                        disabled={reorderDaysMode}
                         onClick={() =>
                           setExpandedDayId((prev) =>
                             prev === day.id ? null : day.id
@@ -692,6 +773,11 @@ export function TrainingScreen({
                       >
                         <div className="min-w-0">
                           <span className="block truncate font-display text-base font-bold text-ink">
+                            {reorderDaysMode && (
+                              <span className="mr-1.5 font-mono text-xs text-accent tabular-nums">
+                                {dayIdx + 1}.
+                              </span>
+                            )}
                             {day.label}
                           </span>
                           <span className="mt-0.5 block truncate text-xs text-ink-secondary">
@@ -701,38 +787,72 @@ export function TrainingScreen({
                             {totalExercises} Übungen · {totalSets} Zielsätze
                           </span>
                         </div>
-                        {expanded ? (
-                          <ChevronUp
-                            size={18}
-                            className="shrink-0 text-ink-muted"
-                          />
-                        ) : (
-                          <ChevronDown
-                            size={18}
-                            className="shrink-0 text-ink-muted"
-                          />
-                        )}
+                        {!reorderDaysMode &&
+                          (expanded ? (
+                            <ChevronUp
+                              size={18}
+                              className="shrink-0 text-ink-muted"
+                            />
+                          ) : (
+                            <ChevronDown
+                              size={18}
+                              className="shrink-0 text-ink-muted"
+                            />
+                          ))}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setBuilderState({ open: true, editingDay: day })
-                        }
-                        aria-label={`${day.label} anpassen`}
-                        className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated text-ink-secondary hover:text-ink"
-                      >
-                        <Pencil size={16} />
-                      </button>
+                      {reorderDaysMode ? (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={dayIdx === 0}
+                            onClick={() =>
+                              void handleMoveRotationDay(dayIdx, -1)
+                            }
+                            aria-label={`${day.label} nach oben`}
+                            className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated text-ink disabled:opacity-25"
+                          >
+                            <ArrowUp size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={dayIdx === plan.rotationDays.length - 1}
+                            onClick={() =>
+                              void handleMoveRotationDay(dayIdx, 1)
+                            }
+                            aria-label={`${day.label} nach unten`}
+                            className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-hairline bg-surface-elevated text-ink disabled:opacity-25"
+                          >
+                            <ArrowDown size={16} />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBuilderState({ open: true, editingDay: day })
+                            }
+                            aria-label={`${day.label} anpassen`}
+                            className="flex min-h-[var(--spacing-touch)] min-w-[var(--spacing-touch)] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated text-ink-secondary hover:text-ink"
+                          >
+                            <Pencil size={16} />
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleStartDay(day)}
-                        className="flex min-h-[var(--spacing-touch)] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-accent px-3.5 text-xs font-bold text-ink-on-accent shadow-[var(--shadow-accent-ring)] hover:opacity-95"
-                      >
-                        <Play size={14} strokeWidth={2.5} aria-hidden="true" />
-                        <span>Start</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleStartDay(day)}
+                            className="flex min-h-[var(--spacing-touch)] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-accent px-3.5 text-xs font-bold text-ink-on-accent shadow-[var(--shadow-accent-ring)] hover:opacity-95"
+                          >
+                            <Play
+                              size={14}
+                              strokeWidth={2.5}
+                              aria-hidden="true"
+                            />
+                            <span>Start</span>
+                          </button>
+                        </>
+                      )}
                     </div>
 
                     {/* Aufklappbare Übungsvorschau */}

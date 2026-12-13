@@ -109,25 +109,35 @@ export function ScoreSelector({
   if (styleMode === 'numbers') {
     return (
       <div
-        className={`flex items-center justify-between gap-2 ${
+        className={`flex flex-col gap-1.5 ${
           density === 'compact' ? 'py-1.5' : 'py-2'
         }`}
       >
-        <div className="min-w-0 shrink">
-          <span className="block truncate text-sm font-medium text-ink">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-xs font-semibold text-ink sm:text-sm">
             {label}
           </span>
-          {inverted && (
-            <span className="block text-[11px] text-ink-muted">
-              {invertedHint}
-            </span>
-          )}
+          <span className="shrink-0 text-[11px] text-ink-muted tabular-nums">
+            {value !== null ? (
+              <span
+                className={`font-mono font-semibold ${
+                  activeColors ? activeColors.text : 'text-ink-secondary'
+                }`}
+              >
+                {value}/5 · {valueText}
+              </span>
+            ) : inverted ? (
+              invertedHint
+            ) : (
+              'Offen'
+            )}
+          </span>
         </div>
 
         <div
           role="radiogroup"
           aria-label={label}
-          className="grid shrink-0 grid-cols-5 gap-1.5"
+          className="grid w-full grid-cols-5 gap-1.5"
         >
           {SCORE_LEVELS.map((level) => {
             const selected = value !== null && level === value;
@@ -140,7 +150,7 @@ export function ScoreSelector({
                 aria-checked={selected}
                 aria-label={`${label} ${level} von 5`}
                 onClick={() => handleSelect(level)}
-                className={`flex min-h-[var(--spacing-touch)] min-w-[42px] items-center justify-center rounded-[12px] font-mono text-sm font-semibold tabular-nums transition-all duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+                className={`flex min-h-[40px] items-center justify-center rounded-[10px] font-mono text-sm font-semibold tabular-nums transition-all duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
                   selected
                     ? `${colors.bg} ${colors.onBg} shadow-sm`
                     : 'bg-surface-elevated text-ink-secondary hover:bg-surface-pressed hover:text-white'

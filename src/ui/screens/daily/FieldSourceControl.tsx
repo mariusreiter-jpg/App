@@ -24,12 +24,12 @@ export function FieldSourceControl({
   const showReset = autoCapable && source === 'manual' && Boolean(onResetToAuto);
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
       {source ? (
-        <SourceIcon source={source} showLabel />
+        <SourceIcon source={source} />
       ) : (
-        <span className="text-[11px] font-medium text-ink-muted">
-          {autoCapable ? 'Auto bereit' : 'Offen'}
+        <span className="text-[10px] font-medium text-ink-muted">
+          {autoCapable ? 'Auto' : 'Offen'}
         </span>
       )}
 
@@ -42,10 +42,10 @@ export function FieldSourceControl({
               ? 'Manuellen Wert verwerfen und letzten automatischen Wert wiederherstellen'
               : 'Manuelle Sperre entfernen (nächster Sync/Import darf wieder schreiben)'
           }
-          className="inline-flex min-h-[32px] items-center gap-1 rounded-[var(--radius-sm)] border border-hairline bg-surface-elevated px-2 text-[11px] font-semibold text-accent-secondary transition-colors hover:border-accent-secondary hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+          className="inline-flex min-h-[26px] items-center gap-1 rounded-[6px] border border-hairline bg-surface-elevated px-1.5 text-[10px] font-semibold text-accent-secondary transition-colors hover:border-accent-secondary hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
         >
-          <RotateCcw size={12} aria-hidden="true" />
-          <span>Auf Auto</span>
+          <RotateCcw size={11} aria-hidden="true" />
+          <span>Auto</span>
         </button>
       )}
     </div>

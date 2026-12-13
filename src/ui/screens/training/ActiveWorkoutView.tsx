@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -89,6 +90,7 @@ import {
   getLastTwoSessionsForExercise,
   renameWorkoutSession,
   saveWorkoutSet,
+  updateTemplateExercises,
   updateTemplateItemVideoUrl,
 } from '../../../data/workout/workoutRepository';
 import { ExercisePickerSheet } from './ExercisePickerSheet';
@@ -96,6 +98,7 @@ import { FinishWorkoutSheet } from './FinishWorkoutSheet';
 
 export interface ActiveWorkoutExerciseSlot {
   slotKey: string;
+  templateId?: number | null;
   templateItemId: number | null;
   templateName: string;
   exerciseId: number;
@@ -203,17 +206,19 @@ export function ActiveWorkoutView({
   >({});
 
   // Drag-and-Drop per Long-Press oder Griff-Symbol zum Umsortieren der Übungskarten
+  const cardsListRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const longPressTimerRef = useRef<number | null>(null);
   const pendingDragRef = useRef<{
     slotKey: string;
-    pointerId: number;
     startX: number;
     startY: number;
-    targetEl: HTMLElement;
   } | null>(null);
   const [draggingSlotKey, setDraggingSlotKey] = useState<string | null>(null);
   const draggingSlotKeyRef = useRef<string | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
+  const grabOffsetYRef = useRef<number>(0);
+  const pointerYRef = useRef<number>(0);
 
   // Aktives Setup + Versionen & Vorwoche (letzte 2 Einheiten) für aktuelle Übung
   const [setupGroups, setSetupGroups] = useState<SetupVersionGroup[]>([]);
@@ -458,14 +463,37 @@ export function ActiveWorkoutView({
     pendingDragRef.current = null;
   }, []);
 
-  const beginDrag = useCallback((slotKey: string, pointerId: number, el: HTMLElement) => {
-    draggingSlotKeyRef.current = slotKey;
-    setDraggingSlotKey(slotKey);
-    try {
-      el.setPointerCapture(pointerId);
-    } catch {
-      // Ignorieren, falls Pointer Capture nicht verfügbar
+  const syncCardDragOffset = useCallback((slotKey: string, pointerY: number) => {
+    const listEl = cardsListRef.current;
+    const cardEl = cardRefs.current.get(slotKey);
+    if (!listEl || !cardEl) return;
+    const listTop = listEl.getBoundingClientRect().top;
+    const naturalTop = listTop + cardEl.offsetTop;
+    const rawOffset = pointerY - grabOffsetYRef.current - naturalTop;
+    const minOffset = -cardEl.offsetTop - 24;
+    const maxOffset =
+      listEl.offsetHeight - cardEl.offsetTop - cardEl.offsetHeight + 24;
+    const clamped = Math.max(minOffset, Math.min(maxOffset, rawOffset));
+    setDragOffsetY(clamped);
+  }, []);
+
+  const beginDrag = useCallback((slotKey: string, startClientY: number) => {
+    const listEl = cardsListRef.current;
+    const cardEl = cardRefs.current.get(slotKey);
+    if (listEl && cardEl) {
+      const naturalTop = listEl.getBoundingClientRect().top + cardEl.offsetTop;
+      // Wenn die aktive Karte beim Ziehen einklappt, Griffhöhe auf Kopfzeile begrenzen
+      grabOffsetYRef.current = Math.max(
+        16,
+        Math.min(52, startClientY - naturalTop)
+      );
+    } else {
+      grabOffsetYRef.current = 32;
     }
+    pointerYRef.current = startClientY;
+    draggingSlotKeyRef.current = slotKey;
+    setDragOffsetY(0);
+    setDraggingSlotKey(slotKey);
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       try {
         navigator.vibrate(18);
@@ -477,8 +505,9 @@ export function ActiveWorkoutView({
 
   const handleGripPointerDown = useCallback(
     (slotKey: string, e: ReactPointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
       e.stopPropagation();
-      beginDrag(slotKey, e.pointerId, e.currentTarget);
+      beginDrag(slotKey, e.clientY);
     },
     [beginDrag]
   );
@@ -487,36 +516,46 @@ export function ActiveWorkoutView({
     (slotKey: string, e: ReactPointerEvent<HTMLElement>) => {
       if ((e.target as HTMLElement).closest('button, input, a')) return;
       clearPendingLongPress();
-      const targetEl = e.currentTarget;
-      const pointerId = e.pointerId;
       const startX = e.clientX;
       const startY = e.clientY;
-      pendingDragRef.current = { slotKey, pointerId, startX, startY, targetEl };
+      pendingDragRef.current = { slotKey, startX, startY };
       longPressTimerRef.current = window.setTimeout(() => {
         if (pendingDragRef.current?.slotKey === slotKey) {
-          beginDrag(slotKey, pointerId, targetEl);
+          beginDrag(slotKey, startY);
           pendingDragRef.current = null;
         }
-      }, 360);
+      }, 300);
     },
     [beginDrag, clearPendingLongPress]
   );
 
-  const handleReorderPointerMove = useCallback(
+  const handlePendingMove = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
-      if (pendingDragRef.current) {
-        const dx = Math.abs(e.clientX - pendingDragRef.current.startX);
-        const dy = Math.abs(e.clientY - pendingDragRef.current.startY);
-        if (dx > 8 || dy > 8) {
-          clearPendingLongPress();
-        }
+      if (!pendingDragRef.current) return;
+      const dx = Math.abs(e.clientX - pendingDragRef.current.startX);
+      const dy = Math.abs(e.clientY - pendingDragRef.current.startY);
+      if (dx > 8 || dy > 8) {
+        clearPendingLongPress();
       }
+    },
+    [clearPendingLongPress]
+  );
 
+  useEffect(() => {
+    if (!draggingSlotKey) return;
+
+    const handleWindowMove = (e: PointerEvent) => {
       const draggedKey = draggingSlotKeyRef.current;
       if (!draggedKey) return;
-
       e.preventDefault();
+
       const pointerY = e.clientY;
+      pointerYRef.current = pointerY;
+      syncCardDragOffset(draggedKey, pointerY);
+
+      const listEl = cardsListRef.current;
+      if (!listEl) return;
+      const listTop = listEl.getBoundingClientRect().top;
 
       setSlots((prev) => {
         const fromIdx = prev.findIndex((s) => s.slotKey === draggedKey);
@@ -524,10 +563,10 @@ export function ActiveWorkoutView({
 
         let targetIdx = fromIdx;
         for (let i = 0; i < prev.length; i += 1) {
+          if (i === fromIdx) continue;
           const el = cardRefs.current.get(prev[i].slotKey);
           if (!el) continue;
-          const rect = el.getBoundingClientRect();
-          const midY = rect.top + rect.height / 2;
+          const midY = listTop + el.offsetTop + el.offsetHeight / 2;
           if (i < fromIdx && pointerY < midY) {
             targetIdx = i;
             break;
@@ -538,22 +577,37 @@ export function ActiveWorkoutView({
         }
 
         if (targetIdx === fromIdx) return prev;
+
         const copy = [...prev];
         const [moved] = copy.splice(fromIdx, 1);
         copy.splice(targetIdx, 0, moved);
         return copy;
       });
-    },
-    [clearPendingLongPress]
-  );
+    };
 
-  const endDrag = useCallback(() => {
-    clearPendingLongPress();
-    if (draggingSlotKeyRef.current) {
+    const handleWindowEnd = () => {
+      clearPendingLongPress();
       draggingSlotKeyRef.current = null;
       setDraggingSlotKey(null);
-    }
-  }, [clearPendingLongPress]);
+      setDragOffsetY(0);
+    };
+
+    window.addEventListener('pointermove', handleWindowMove, { passive: false });
+    window.addEventListener('pointerup', handleWindowEnd);
+    window.addEventListener('pointercancel', handleWindowEnd);
+    window.addEventListener('blur', handleWindowEnd);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowMove);
+      window.removeEventListener('pointerup', handleWindowEnd);
+      window.removeEventListener('pointercancel', handleWindowEnd);
+      window.removeEventListener('blur', handleWindowEnd);
+    };
+  }, [draggingSlotKey, syncCardDragOffset, clearPendingLongPress]);
+
+  useLayoutEffect(() => {
+    if (!draggingSlotKey) return;
+    syncCardDragOffset(draggingSlotKey, pointerYRef.current);
+  }, [slots, draggingSlotKey, syncCardDragOffset]);
 
   useEffect(() => {
     return () => clearPendingLongPress();
@@ -903,6 +957,29 @@ export function ActiveWorkoutView({
 
   // Overlay: Workout abschließen (inkl. Gelb->Dunkelrot Muskelgruppen-Heatmap!)
   if (finishOpen) {
+    const initialTemplateIds = Array.from(
+      new Set(
+        initialSlots
+          .map((s) => s.templateId)
+          .filter((id): id is number => typeof id === 'number')
+      )
+    );
+    const singleTemplateId =
+      initialTemplateIds.length === 1 ? initialTemplateIds[0] : null;
+    const singleTemplateName =
+      singleTemplateId !== null
+        ? initialSlots.find((s) => s.templateId === singleTemplateId)
+            ?.templateName ?? workoutTitle
+        : null;
+    const templateHasChanges =
+      singleTemplateId !== null &&
+      (slots.length !== initialSlots.length ||
+        slots.some(
+          (s, i) =>
+            s.exerciseId !== initialSlots[i]?.exerciseId ||
+            s.slotKey !== initialSlots[i]?.slotKey
+        ));
+
     return (
       <FinishWorkoutSheet
         workoutTitle={workoutTitle}
@@ -913,7 +990,27 @@ export function ActiveWorkoutView({
         workingSetCount={totalWorkingSets}
         totalVolumeKg={totalVolumeKg}
         muscleVolumeItems={muscleVolumeItems}
-        onConfirmFinish={async ({ title, rating, notes }) => {
+        saveToTemplateName={singleTemplateName}
+        templateHasChanges={templateHasChanges}
+        onConfirmFinish={async ({ title, rating, notes, saveToTemplate }) => {
+          if (saveToTemplate && singleTemplateId !== null) {
+            await updateTemplateExercises(
+              singleTemplateId,
+              slots.map((slot) => {
+                const loggedWorking = (setsBySlot[slot.slotKey] ?? []).filter(
+                  (st) => isWorkingSetType(st.setType)
+                ).length;
+                return {
+                  templateItemId: slot.templateItemId,
+                  exerciseId: slot.exerciseId,
+                  targetSets:
+                    loggedWorking > 0 ? loggedWorking : slot.targetSets,
+                  repMin: slot.repMin,
+                  repMax: slot.repMax,
+                };
+              })
+            );
+          }
           await finishWorkoutSession({
             workoutId: workout.id,
             title,
@@ -992,9 +1089,9 @@ export function ActiveWorkoutView({
   return (
     <div
       className="flex flex-col gap-3 bg-transparent px-[var(--spacing-screen-x)] pt-3 pb-8"
-      onPointerMove={handleReorderPointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
+      onPointerMove={handlePendingMove}
+      onPointerUp={clearPendingLongPress}
+      onPointerCancel={clearPendingLongPress}
     >
       {/* Kompakter Kopf: Trainingsname + Fortschritt (keine oberen Übungs-Tabs!) */}
       <header className="space-y-1.5">
@@ -1127,7 +1224,12 @@ export function ActiveWorkoutView({
           </button>
         </AppCard>
       ) : (
-        <div className="flex flex-col gap-3">
+        <div
+          ref={cardsListRef}
+          className={`relative flex flex-col gap-3 ${
+            draggingSlotKey ? 'touch-none' : ''
+          }`}
+        >
           {slots.map((slot, idx) => {
             const slotSets = setsBySlot[slot.slotKey] ?? [];
             const slotWorkingCount = slotSets.filter((s) =>
@@ -1135,7 +1237,7 @@ export function ActiveWorkoutView({
             ).length;
             const slotDone =
               slot.targetSets > 0 && slotWorkingCount >= slot.targetSets;
-            const isActive = slot.slotKey === resolvedActiveKey;
+            const isActive = slot.slotKey === resolvedActiveKey && !draggingSlotKey;
             const isDragging = draggingSlotKey === slot.slotKey;
 
             return (
@@ -1145,17 +1247,27 @@ export function ActiveWorkoutView({
                   if (el) cardRefs.current.set(slot.slotKey, el);
                   else cardRefs.current.delete(slot.slotKey);
                 }}
-                className={`scroll-mt-3 rounded-[20px] border transition-all duration-150 ${
+                style={
                   isDragging
-                    ? 'z-20 scale-[1.015] border-accent bg-surface-elevated shadow-[0_14px_40px_rgba(0,0,0,0.75)] ring-2 ring-accent/60'
-                    : isActive
-                      ? 'border-white/15 bg-surface shadow-[0_8px_28px_rgba(0,0,0,0.45)]'
-                      : slotDone
-                        ? 'border-white/[0.06] bg-surface/75'
-                        : 'border-white/[0.08] bg-surface'
+                    ? {
+                        transform: `translate3d(0, ${dragOffsetY}px, 0) scale(1.025)`,
+                        zIndex: 35,
+                      }
+                    : undefined
+                }
+                className={`relative scroll-mt-3 rounded-[20px] border ${
+                  isDragging
+                    ? 'border-accent bg-surface-elevated shadow-[0_18px_46px_rgba(0,0,0,0.88)] ring-2 ring-accent/80'
+                    : draggingSlotKey
+                      ? 'border-dashed border-white/15 bg-surface/75 opacity-80 transition-transform duration-150'
+                      : isActive
+                        ? 'border-white/15 bg-surface shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-150'
+                        : slotDone
+                          ? 'border-white/[0.06] bg-surface/75 transition-all duration-150'
+                          : 'border-white/[0.08] bg-surface transition-all duration-150'
                 }`}
               >
-                {/* Schwebender Karten-Kopf (Antippen öffnet Karte, Griff/Long-Press verschiebt) */}
+                {/* Schwebender Karten-Kopf (Antippen öffnet Karte, Griff/Long-Press verschiebt live mit Finger) */}
                 <div
                   onPointerDown={(e) => handleHeaderPointerDown(slot.slotKey, e)}
                   className="flex items-center gap-2.5 px-3 py-3 select-none"
@@ -1164,7 +1276,11 @@ export function ActiveWorkoutView({
                     type="button"
                     onPointerDown={(e) => handleGripPointerDown(slot.slotKey, e)}
                     aria-label={`${slot.exerciseDisplayName} verschieben`}
-                    className="flex min-h-[44px] min-w-[32px] shrink-0 cursor-grab touch-none items-center justify-center rounded-[10px] text-ink-muted hover:bg-surface-elevated hover:text-white active:cursor-grabbing"
+                    className={`flex min-h-[44px] min-w-[34px] shrink-0 cursor-grab touch-none items-center justify-center rounded-[10px] active:cursor-grabbing ${
+                      isDragging
+                        ? 'bg-accent text-white'
+                        : 'text-ink-muted hover:bg-surface-elevated hover:text-white'
+                    }`}
                   >
                     <GripVertical size={18} />
                   </button>

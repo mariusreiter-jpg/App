@@ -102,7 +102,7 @@ async function runTests() {
   assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-02'), undefined);
   assert.equal(edgeParsed.days.find((d) => d.logDate === '2025-02-03')?.sleep?.avgHrvMs, null);
 
-  // 5. SQLite-Integration: Vorschau, Quellen-Vorrang (Manuell + HC geschützt), Commit & Duplikatschutz
+  // 5. SQLite-Integration: Vorschau, Quellen-Vorrang (Manuell > Xiaomi-CSV > HC), Commit & Duplikatschutz
   const wasmBuf = fs.readFileSync('public/sql-wasm.wasm');
   const SQL = await initSqlJs({
     wasmBinary: wasmBuf.buffer.slice(
@@ -126,12 +126,12 @@ async function runTests() {
   assert.equal(preview1.daysUpdated, 2, '2 aktualisierte Tage (2025-02-01, 2025-02-02)');
   assert.equal(preview1.daysSkipped, 0);
   assert.equal(preview1.protectedManualFieldCount, 1, 'Manuelle HRV geschützt');
-  assert.equal(preview1.protectedHcFieldCount, 1, 'HC-Ruhepuls hat Vorrang vor CSV');
+  assert.equal(preview1.protectedHcFieldCount, 0, 'Xiaomi-CSV hat Vorrang vor Health Connect');
 
   const commit1 = commitXiaomiImportSync(db, dataset, '2026-12-10T10:30:00');
   assert.equal(commit1.hrvSamplesInserted, 4);
 
-  // Verifiziere, dass manuelle HRV (77) & HC-Ruhepuls (53) NICHT überschrieben wurden
+  // Verifiziere: manuelle HRV (77) bleibt geschützt, HC-Ruhepuls (53) wird durch exakten Xiaomi-Wert (61) korrigiert
   const afterFeb01 = readDailyLogSync(db, '2025-02-01');
   assert.equal(afterFeb01.hrvMs, 77);
   assert.equal(afterFeb01.fieldSources.hrv_ms, 'manual');
@@ -139,10 +139,18 @@ async function runTests() {
   assert.equal(afterFeb01.fieldSources.resting_hr_bpm, 'xiaomi_csv');
 
   const afterFeb02 = readDailyLogSync(db, '2025-02-02');
-  assert.equal(afterFeb02.restingHrBpm, 53);
-  assert.equal(afterFeb02.fieldSources.resting_hr_bpm, 'health_connect');
+  assert.equal(afterFeb02.restingHrBpm, 61);
+  assert.equal(afterFeb02.fieldSources.resting_hr_bpm, 'xiaomi_csv');
   assert.equal(afterFeb02.hrvMs, 44);
   assert.equal(afterFeb02.fieldSources.hrv_ms, 'xiaomi_csv');
+
+  // Späterer Health-Connect-Sync darf exakte Xiaomi-CSV-Werte nicht wieder überschreiben
+  applyAutomaticFieldUpdatesSync(db, '2025-02-02', 'health_connect', {
+    resting_hr_bpm: 51,
+  });
+  const afterLaterHc = readDailyLogSync(db, '2025-02-02');
+  assert.equal(afterLaterHc.restingHrBpm, 61);
+  assert.equal(afterLaterHc.fieldSources.resting_hr_bpm, 'xiaomi_csv');
 
   const afterFeb03 = readDailyLogSync(db, '2025-02-03');
   assert.equal(afterFeb03.steps, 106);
